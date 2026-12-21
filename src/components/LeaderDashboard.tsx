@@ -60,10 +60,12 @@ export function LeaderDashboard({
   const [pushTargetUrl, setPushTargetUrl] = useState<'/' | '/leader'>('/');
   const [pushFeedback, setPushFeedback] = useState<string | null>(null);
 
-  // Logs modal state
+  // Logs & Kick confirmation modal state
   const [selectedLogsMember, setSelectedLogsMember] = useState<UserProfileDoc | null>(null);
   const [memberLogs, setMemberLogs] = useState<ActivityLogEntry[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [confirmKickMember, setConfirmKickMember] = useState<UserProfileDoc | null>(null);
+  const [kickingUid, setKickingUid] = useState<string | null>(null);
 
   const pushToast = (message: string) => {
     const id = `ltoast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -266,7 +268,9 @@ export function LeaderDashboard({
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         sent?: number;
+        deliveredMembers?: number;
         failed?: number;
+        removedExpired?: number;
         totalSubscriptions?: number;
         message?: string;
         error?: string;
@@ -290,9 +294,16 @@ export function LeaderDashboard({
         return;
       }
 
+      const deliveredCount =
+        typeof data.deliveredMembers === 'number' ? data.deliveredMembers : data.sent || 0;
+      const expiredNote = data.removedExpired
+        ? ` • تم تنظيف ${data.removedExpired} اشتراك منتهي`
+        : '';
       const summary = target.broadcast
-        ? `تم إرسال الإشعار إلى ${data.sent} جهاز بنجاح 🔔${data.failed ? ` (فشل ${data.failed})` : ''}`
-        : `تم إرسال إشعار تجريبي إلى ${target.name} (${data.sent} جهاز) 🔔✨`;
+        ? `تم الإرسال إلى ${deliveredCount} مشترك (${data.sent || 0} جهاز)${data.failed ? ` • فشل ${data.failed}` : ''}${expiredNote} 🔔`
+        : deliveredCount > 0
+          ? `تم الإرسال إلى ${target.name} (${data.sent || 1} جهاز)${expiredNote} 🔔✨`
+          : `لم يصل الإشعار إلى ${target.name}${expiredNote} ⚠️`;
       setPushFeedback(`✓ ${summary}`);
       pushToast(summary);
     } catch (err) {
@@ -301,6 +312,44 @@ export function LeaderDashboard({
       pushToast(msg);
     } finally {
       setBusyMap((prev) => ({ ...prev, [busyKey]: false }));
+    }
+  };
+
+  const handleConfirmKickMember = async () => {
+    if (!confirmKickMember) return;
+    const target = confirmKickMember;
+    setKickingUid(target.uid);
+    try {
+      const res = await fetch('/api/leader/members/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pin: leaderPin,
+          uid: target.uid
+        })
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
+
+      if (!res.ok || !data.ok) {
+        pushToast(data.error || `تعذّر حذف المشترك (${res.status})`);
+        return;
+      }
+
+      // Immediately update local list (in addition to Firestore onSnapshot)
+      setMembers((prev) => prev.filter((m) => m.uid !== target.uid));
+      if (selectedLogsMember?.uid === target.uid) {
+        setSelectedLogsMember(null);
+      }
+      setConfirmKickMember(null);
+      pushToast(`تم طرد وحذف المشترك "${target.name}" وجميع بياناته واشتراكاته بنجاح ✓`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذّر حذف المشترك، يرجى المحاولة مرة أخرى.';
+      pushToast(msg);
+    } finally {
+      setKickingUid(null);
     }
   };
 
@@ -386,55 +435,80 @@ export function LeaderDashboard({
         </div>
       </section>
 
-      {/* Leader Push Notification Broadcast Panel */}
-      <section className="leader-push-panel" aria-label="إرسال إشعارات Web Push">
+      {/* Leader Push Notification Broadcast Form */}
+      <form
+        className="leader-push-panel"
+        aria-label="إرسال إشعارات Web Push"
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleSendPush({ broadcast: true });
+        }}
+      >
         <div className="leader-push-head">
           <div>
-            <h2>🔔 إرسال إشعار تجريبي (Web Push)</h2>
+            <h2>🔔 إرسال إشعار مخصص للأعضاء (Web Push)</h2>
             <p className="drawer-hint">
-              أرسل إشعاراً فورياً لأجهزة المشتركين المثبّتين للتطبيق على الشاشة الرئيسية (iOS / Android)
+              اكتب عنوان ونص الرسالة ثم اضغط &quot;إرسال للجميع&quot; أو أرسلها لمشترك محدد من الجدول أو البطاقات
             </p>
           </div>
           <button
-            type="button"
+            type="submit"
             className="btn btn-primary btn-sm"
             disabled={Boolean(busyMap['push_ALL'])}
-            onClick={() => handleSendPush({ broadcast: true })}
           >
-            {busyMap['push_ALL'] ? 'جاري الإرسال...' : '🔔 إرسال إشعار للجميع'}
+            {busyMap['push_ALL'] ? 'جاري الإرسال...' : '🔔 إرسال للجميع'}
           </button>
         </div>
 
         <div className="leader-push-inputs">
-          <input
-            type="text"
-            className="form-input"
-            placeholder="عنوان الإشعار"
-            value={pushTitle}
-            onChange={(e) => setPushTitle(e.target.value)}
-            maxLength={80}
-          />
-          <input
-            type="text"
-            className="form-input"
-            placeholder="نص الإشعار..."
-            value={pushBody}
-            onChange={(e) => setPushBody(e.target.value)}
-            maxLength={180}
-          />
-          <select
-            className="form-input leader-push-select"
-            value={pushTargetUrl}
-            onChange={(e) => setPushTargetUrl(e.target.value === '/leader' ? '/leader' : '/')}
-            aria-label="المسار عند فتح الإشعار"
-          >
-            <option value="/">فتح الصفحة الرئيسية (/)</option>
-            <option value="/leader">فتح لوحة الليدر (/leader)</option>
-          </select>
+          <div className="form-group" style={{ gap: '0.25rem' }}>
+            <label htmlFor="leaderPushTitle" className="form-sublabel">
+              عنوان الإشعار (Title)
+            </label>
+            <input
+              id="leaderPushTitle"
+              type="text"
+              className="form-input"
+              placeholder="عنوان الإشعار"
+              value={pushTitle}
+              onChange={(e) => setPushTitle(e.target.value)}
+              maxLength={80}
+              required
+            />
+          </div>
+          <div className="form-group" style={{ gap: '0.25rem' }}>
+            <label htmlFor="leaderPushBody" className="form-sublabel">
+              نص الرسالة (Body)
+            </label>
+            <input
+              id="leaderPushBody"
+              type="text"
+              className="form-input"
+              placeholder="نص الرسالة..."
+              value={pushBody}
+              onChange={(e) => setPushBody(e.target.value)}
+              maxLength={180}
+              required
+            />
+          </div>
+          <div className="form-group" style={{ gap: '0.25rem' }}>
+            <label htmlFor="leaderPushUrl" className="form-sublabel">
+              المسار عند الفتح
+            </label>
+            <select
+              id="leaderPushUrl"
+              className="form-input leader-push-select"
+              value={pushTargetUrl}
+              onChange={(e) => setPushTargetUrl(e.target.value === '/leader' ? '/leader' : '/')}
+            >
+              <option value="/">الصفحة الرئيسية (/)</option>
+              <option value="/leader">لوحة الليدر (/leader)</option>
+            </select>
+          </div>
         </div>
 
         {pushFeedback && <div className="leader-push-feedback">{pushFeedback}</div>}
-      </section>
+      </form>
 
       {/* Search & Filter Toolbar */}
       <section className="leader-toolbar">
@@ -561,7 +635,15 @@ export function LeaderDashboard({
                                 })
                               }
                             >
-                              {busyMap[`push_${item.member.uid}`] ? '...' : '🔔 إشعار'}
+                              {busyMap[`push_${item.member.uid}`] ? '...' : '🔔 إرسال إشعار'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger-soft btn-sm"
+                              disabled={kickingUid === item.member.uid}
+                              onClick={() => setConfirmKickMember(item.member)}
+                            >
+                              🚫 طرد
                             </button>
                             <button
                               type="button"
@@ -795,11 +877,11 @@ export function LeaderDashboard({
                       </form>
                     </div>
 
-                    <div className="member-card-footer">
+                    <div className="member-card-footer" style={{ flexWrap: 'wrap' }}>
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
-                        style={{ flex: 1 }}
+                        style={{ flex: '1 1 130px' }}
                         disabled={Boolean(busyMap[`push_${member.uid}`])}
                         onClick={() =>
                           handleSendPush({
@@ -809,15 +891,23 @@ export function LeaderDashboard({
                           })
                         }
                       >
-                        {busyMap[`push_${member.uid}`] ? 'جاري الإرسال...' : '🔔 إرسال إشعار تجريبي'}
+                        {busyMap[`push_${member.uid}`] ? 'جاري الإرسال...' : '🔔 إرسال إشعار'}
                       </button>
                       <button
                         type="button"
                         className="btn btn-soft btn-sm"
-                        style={{ flex: 1 }}
+                        style={{ flex: '1 1 100px' }}
                         onClick={() => setSelectedLogsMember(member)}
                       >
-                        📜 السجل اللحظي
+                        📜 السجل
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger-soft btn-sm"
+                        disabled={kickingUid === member.uid}
+                        onClick={() => setConfirmKickMember(member)}
+                      >
+                        🚫 طرد
                       </button>
                     </div>
                   </article>
@@ -879,6 +969,59 @@ export function LeaderDashboard({
                   onClick={() => setSelectedLogsMember(null)}
                 >
                   إغلاق
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Kick / Delete Member Modal */}
+      {confirmKickMember && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !kickingUid) setConfirmKickMember(null);
+          }}
+        >
+          <div className="modal-card confirm-warning-card">
+            <div className="modal-header confirm-warning-header">
+              <h2 className="modal-title">تأكيد طرد وحذف المشترك ⚠️</h2>
+              <button
+                type="button"
+                className="modal-close-btn"
+                disabled={Boolean(kickingUid)}
+                onClick={() => setConfirmKickMember(null)}
+                aria-label="إغلاق"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="modal-body">
+              <p className="confirm-warning-text">
+                هل أنت متأكد من طرد وحذف المشترك <strong>&quot;{confirmKickMember.name}&quot;</strong>؟
+                <br />
+                سيتم حذف سجل المشترك بالكامل من Firestore (<code>users/{confirmKickMember.uid}</code>)
+                مع جميع الأيام والسجلات واشتراكات الإشعارات (<code>pushSubscriptions</code>) نهائياً.
+              </p>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-soft"
+                  disabled={Boolean(kickingUid)}
+                  onClick={() => setConfirmKickMember(null)}
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger-soft"
+                  disabled={Boolean(kickingUid)}
+                  onClick={handleConfirmKickMember}
+                >
+                  {kickingUid ? 'جاري الحذف...' : '🚫 تأكيد الطرد والحذف النهائي'}
                 </button>
               </div>
             </div>

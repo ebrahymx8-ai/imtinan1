@@ -100,6 +100,7 @@ export async function POST(request: Request) {
     let sent = 0;
     let failed = 0;
     let removedExpired = 0;
+    const deliveredMemberIds = new Set<string>();
     const errors: string[] = [];
 
     await Promise.all(
@@ -114,6 +115,7 @@ export async function POST(request: Request) {
             payload
           );
           sent += 1;
+          deliveredMemberIds.add(sub.uid);
         } catch (err) {
           failed += 1;
           const statusCode =
@@ -134,6 +136,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: true,
       sent,
+      deliveredMembers: deliveredMemberIds.size,
       failed,
       removedExpired,
       totalSubscriptions: subscriptions.length,

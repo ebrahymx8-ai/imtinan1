@@ -211,3 +211,62 @@ export async function listAllUserIdsFromFirestore(): Promise<string[]> {
     })
     .filter(Boolean);
 }
+
+async function deleteAllDocsInSubcollection(uid: string, subcollection: string): Promise<number> {
+  const safeUid = encodeURIComponent(uid);
+  const safeSub = encodeURIComponent(subcollection);
+  const baseUrl = getBaseUrl();
+  let deleted = 0;
+
+  // Paginate up to 10 pages (1000 docs) to ensure subcollection is completely emptied
+  for (let page = 0; page < 10; page += 1) {
+    const listUrl = `${baseUrl}/users/${safeUid}/${safeSub}?pageSize=100`;
+    const listRes = await fetch(listUrl, { method: 'GET', cache: 'no-store' });
+    if (listRes.status === 404) break;
+    if (!listRes.ok) {
+      const errText = await listRes.text();
+      throw new Error(`Failed listing ${subcollection} (${listRes.status}): ${errText}`);
+    }
+
+    const data = (await listRes.json()) as { documents?: FirestoreDocument[] };
+    const docs = Array.isArray(data.documents) ? data.documents : [];
+    if (docs.length === 0) break;
+
+    await Promise.all(
+      docs.map(async (doc) => {
+        if (!doc.name) return;
+        const delUrl = `https://firestore.googleapis.com/v1/${doc.name}`;
+        const delRes = await fetch(delUrl, { method: 'DELETE' });
+        if (delRes.ok || delRes.status === 404) {
+          deleted += 1;
+        }
+      })
+    );
+
+    if (docs.length < 100) break;
+  }
+
+  return deleted;
+}
+
+export async function deleteMemberCompletely(uid: string): Promise<{
+  deletedPushSubscriptions: number;
+  deletedDays: number;
+  deletedLogs: number;
+}> {
+  const safeUid = encodeURIComponent(uid);
+  const [deletedPushSubscriptions, deletedDays, deletedLogs] = await Promise.all([
+    deleteAllDocsInSubcollection(uid, 'pushSubscriptions'),
+    deleteAllDocsInSubcollection(uid, 'days'),
+    deleteAllDocsInSubcollection(uid, 'logs')
+  ]);
+
+  const userUrl = `${getBaseUrl()}/users/${safeUid}`;
+  const res = await fetch(userUrl, { method: 'DELETE' });
+  if (!res.ok && res.status !== 404) {
+    const errText = await res.text();
+    throw new Error(`Failed deleting users/${uid} (${res.status}): ${errText}`);
+  }
+
+  return { deletedPushSubscriptions, deletedDays, deletedLogs };
+}
