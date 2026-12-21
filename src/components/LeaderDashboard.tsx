@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { setSavedLastRoute } from '@/components/PwaRouteMemory';
 import {
   firebaseConfig,
   formatFirestoreError,
@@ -417,7 +418,11 @@ export function LeaderDashboard({
           </div>
 
           <div className="user-bar-actions">
-            <Link href="/" className="leader-nav-link secondary-link">
+            <Link
+              href="/"
+              className="leader-nav-link secondary-link"
+              onClick={() => setSavedLastRoute('/')}
+            >
               <span>🌸</span>
               <span>صفحة العادات</span>
             </Link>

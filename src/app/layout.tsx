@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { Cairo, Tajawal } from 'next/font/google';
+import { PwaRouteMemory } from '@/components/PwaRouteMemory';
 import './globals.css';
 
 const cairo = Cairo({
@@ -56,6 +57,7 @@ export default function RootLayout({
           <span className="ambient-blob blob-2" />
           <span className="ambient-blob blob-3" />
         </div>
+        <PwaRouteMemory />
         {children}
       </body>
     </html>

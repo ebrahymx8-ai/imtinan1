@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { setSavedLastRoute } from './PwaRouteMemory';
 import {
   firebaseConfig,
   formatFirestoreError,
@@ -1208,7 +1209,11 @@ export function ImtinanTracker({
             </div>
 
             <div className="user-bar-actions">
-              <Link href="/leader" className="leader-nav-link secondary-link">
+              <Link
+                href="/leader"
+                className="leader-nav-link secondary-link"
+                onClick={() => setSavedLastRoute('/leader')}
+              >
                 <span>👑</span>
                 <span>لوحة الليدر</span>
               </Link>

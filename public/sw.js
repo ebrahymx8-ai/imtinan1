@@ -8,6 +8,16 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+function resolveTargetPath(payload) {
+  if (payload && typeof payload.url === 'string' && payload.url.startsWith('/')) {
+    return payload.url;
+  }
+  if (payload && payload.target === 'leader') {
+    return '/leader';
+  }
+  return '/';
+}
+
 self.addEventListener('push', (event) => {
   let payload = {
     title: 'تذكير من امتنان 🌸',
@@ -33,10 +43,7 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const targetUrl =
-    typeof payload.url === 'string' && payload.url.startsWith('/')
-      ? payload.url
-      : '/';
+  const targetUrl = resolveTargetPath(payload);
 
   const options = {
     body: payload.body,
@@ -57,21 +64,30 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
-  const rawUrl =
-    (event.notification.data && event.notification.data.url) || '/';
-  const targetPath =
-    typeof rawUrl === 'string' && rawUrl.startsWith('/') ? rawUrl : '/';
+  const targetPath = resolveTargetPath(event.notification.data || {});
   const absoluteTarget = new URL(targetPath, self.location.origin).href;
 
   event.waitUntil(
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
       .then((clientList) => {
+        // 1. Prefer an existing tab/PWA window already on the exact target path (e.g. /leader)
         for (const client of clientList) {
-          if (client.url === absoluteTarget && 'focus' in client) {
-            return client.focus();
+          try {
+            const clientUrl = new URL(client.url);
+            if (
+              clientUrl.origin === self.location.origin &&
+              clientUrl.pathname === targetPath &&
+              'focus' in client
+            ) {
+              return client.focus();
+            }
+          } catch {
+            // Ignore malformed client URL
           }
         }
+
+        // 2. Otherwise navigate an existing same-origin window/PWA to the target path (/leader or /)
         for (const client of clientList) {
           if (
             client.url.startsWith(self.location.origin) &&
@@ -83,6 +99,8 @@ self.addEventListener('notificationclick', (event) => {
             });
           }
         }
+
+        // 3. No open window — open the target path directly
         if (self.clients.openWindow) {
           return self.clients.openWindow(absoluteTarget);
         }

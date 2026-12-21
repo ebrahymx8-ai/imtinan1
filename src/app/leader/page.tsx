@@ -4,8 +4,40 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { verifyLeaderPin } from '@/lib/firebase';
 import { LeaderDashboard } from '@/components/LeaderDashboard';
+import { setSavedLastRoute } from '@/components/PwaRouteMemory';
 
-const LEADER_PIN_SESSION_KEY = 'imtinan_leader_pin_value_v1';
+const LEADER_UNLOCK_STORAGE_KEY = 'imtinan_leader_unlocked';
+const LEADER_UNLOCK_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+interface StoredLeaderSession {
+  unlocked: true;
+  pin: string;
+  unlockedAtMs: number;
+  expiresAtMs: number;
+}
+
+function readStoredLeaderPin(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(LEADER_UNLOCK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredLeaderSession>;
+    if (
+      parsed &&
+      parsed.unlocked === true &&
+      typeof parsed.pin === 'string' &&
+      typeof parsed.expiresAtMs === 'number' &&
+      Date.now() < parsed.expiresAtMs &&
+      verifyLeaderPin(parsed.pin)
+    ) {
+      return parsed.pin;
+    }
+    window.localStorage.removeItem(LEADER_UNLOCK_STORAGE_KEY);
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export default function LeaderPage() {
   const [hydrated, setHydrated] = useState(false);
@@ -14,13 +46,10 @@ export default function LeaderPage() {
   const [pinError, setPinError] = useState<string | null>(null);
 
   useEffect(() => {
-    try {
-      const saved = window.sessionStorage.getItem(LEADER_PIN_SESSION_KEY);
-      if (saved && verifyLeaderPin(saved)) {
-        setVerifiedPin(saved);
-      }
-    } catch {
-      // Ignore sessionStorage errors
+    setSavedLastRoute('/leader');
+    const savedPin = readStoredLeaderPin();
+    if (savedPin) {
+      setVerifiedPin(savedPin);
     }
     setHydrated(true);
   }, []);
@@ -32,10 +61,18 @@ export default function LeaderPage() {
       setPinError(null);
       setVerifiedPin(trimmed);
       setPinInput('');
+      setSavedLastRoute('/leader');
       try {
-        window.sessionStorage.setItem(LEADER_PIN_SESSION_KEY, trimmed);
+        const now = Date.now();
+        const sessionPayload: StoredLeaderSession = {
+          unlocked: true,
+          pin: trimmed,
+          unlockedAtMs: now,
+          expiresAtMs: now + LEADER_UNLOCK_TTL_MS
+        };
+        window.localStorage.setItem(LEADER_UNLOCK_STORAGE_KEY, JSON.stringify(sessionPayload));
       } catch {
-        // Ignore sessionStorage errors
+        // Ignore localStorage errors
       }
     } else {
       setPinError('الرمز السري غير صحيح، يرجى المحاولة مرة أخرى.');
@@ -47,9 +84,9 @@ export default function LeaderPage() {
     setPinInput('');
     setPinError(null);
     try {
-      window.sessionStorage.removeItem(LEADER_PIN_SESSION_KEY);
+      window.localStorage.removeItem(LEADER_UNLOCK_STORAGE_KEY);
     } catch {
-      // Ignore sessionStorage errors
+      // Ignore localStorage errors
     }
   }
 
@@ -113,7 +150,11 @@ export default function LeaderPage() {
           </form>
 
           <div style={{ textAlign: 'center', paddingTop: '0.25rem' }}>
-            <Link href="/" className="text-link-btn">
+            <Link
+              href="/"
+              className="text-link-btn"
+              onClick={() => setSavedLastRoute('/')}
+            >
               ← العودة إلى صفحة امتنان الرئيسية
             </Link>
           </div>

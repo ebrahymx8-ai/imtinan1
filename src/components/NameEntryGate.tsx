@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
+import { setSavedLastRoute } from './PwaRouteMemory';
 import {
   generateMemberUuid,
   saveLocalMemberIdentity,
@@ -89,7 +90,11 @@ export function NameEntryGate({
         </p>
 
         <div style={{ textAlign: 'center', paddingTop: '0.25rem' }}>
-          <Link href="/leader" className="text-link-btn">
+          <Link
+            href="/leader"
+            className="text-link-btn"
+            onClick={() => setSavedLastRoute('/leader')}
+          >
             👑 دخول لوحة الليدر (برمز PIN)
           </Link>
         </div>
