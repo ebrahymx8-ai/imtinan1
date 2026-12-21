@@ -51,6 +51,7 @@ export function LeaderDashboard({
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [noteStatusMap, setNoteStatusMap] = useState<Record<string, string>>({});
   const [busyMap, setBusyMap] = useState<Record<string, boolean>>({});
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -237,10 +238,50 @@ export function LeaderDashboard({
 
     const busyKey = `note_${memberUid}`;
     setBusyMap((prev) => ({ ...prev, [busyKey]: true }));
+    setNoteStatusMap((prev) => ({ ...prev, [memberUid]: '' }));
     try {
       await leaderAddMemberNote(memberUid, text, 'الليدر');
       setNoteDrafts((prev) => ({ ...prev, [memberUid]: '' }));
-      pushToast('تم إرسال الملاحظة للمشترك لحظياً 💌');
+
+      // Automatically send Web Push notification after saving note (non-blocking for note save)
+      try {
+        const res = await fetch('/api/push/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pin: leaderPin,
+            broadcast: false,
+            uid: memberUid,
+            title: '💌 ملاحظة جديدة من الليدر',
+            body: text,
+            url: '/'
+          })
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          sent?: number;
+          totalSubscriptions?: number;
+          error?: string;
+        };
+
+        if (res.ok && data.ok && (data.sent || 0) > 0) {
+          const msg = `✓ تم حفظ الملاحظة وإرسال إشعار لجوال المشترك (${data.sent} جهاز) 🔔`;
+          setNoteStatusMap((prev) => ({ ...prev, [memberUid]: msg }));
+          pushToast(msg);
+        } else if (res.ok && data.ok && data.totalSubscriptions === 0) {
+          const msg = '✓ تم حفظ الملاحظة (المشترك لم يفعّل إشعارات الجوال بعد)';
+          setNoteStatusMap((prev) => ({ ...prev, [memberUid]: msg }));
+          pushToast(msg);
+        } else {
+          const msg = `✓ تم حفظ الملاحظة (لم يُرسل إشعار الجوال: ${data.error || 'غير متاح'})`;
+          setNoteStatusMap((prev) => ({ ...prev, [memberUid]: msg }));
+          pushToast(msg);
+        }
+      } catch {
+        const msg = '✓ تم حفظ الملاحظة (تعذّر إرسال إشعار الجوال حالياً)';
+        setNoteStatusMap((prev) => ({ ...prev, [memberUid]: msg }));
+        pushToast(msg);
+      }
     } catch {
       pushToast('تعذّر حفظ الملاحظة، يرجى المحاولة مرة أخرى.');
     } finally {
@@ -872,9 +913,14 @@ export function LeaderDashboard({
                             !(noteDrafts[member.uid] || '').trim()
                           }
                         >
-                          إرسال
+                          {busyMap[`note_${member.uid}`] ? '...' : 'إرسال'}
                         </button>
                       </form>
+                      {noteStatusMap[member.uid] && (
+                        <div className="drawer-hint" style={{ fontWeight: 700 }}>
+                          {noteStatusMap[member.uid]}
+                        </div>
+                      )}
                     </div>
 
                     <div className="member-card-footer" style={{ flexWrap: 'wrap' }}>
