@@ -1,0 +1,33 @@
+{
+  "name": "امتنان",
+  "short_name": "امتنان",
+  "description": "متتبع العادات اليومية والمؤقتات التنازلية بتصميم أنثوي أنيق مع إشعارات فورية ومزامنة سحابية",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "dir": "rtl",
+  "lang": "ar",
+  "theme_color": "#FFE4EC",
+  "background_color": "#FFF5F8",
+  "icons": [
+    {
+      "src": "/assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

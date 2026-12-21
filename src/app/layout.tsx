@@ -19,12 +19,18 @@ const tajawal = Tajawal({
 export const metadata: Metadata = {
   title: 'امتنان | متتبع العادات اليومية السحابي',
   description:
-    'تطبيق امتنان لمتابعة العادات اليومية والمؤقتات التنازلية بتصميم أنثوي أنيق مع مزامنة سحابية ولوحة متابعة الليدر.',
-  manifest: '/manifest.json',
+    'تطبيق امتنان لمتابعة العادات اليومية والمؤقتات التنازلية بتصميم أنثوي أنيق مع إشعارات فورية ومزامنة سحابية ولوحة متابعة الليدر.',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    title: 'امتنان',
+    statusBarStyle: 'default'
+  },
   icons: {
     icon: [
       { url: '/assets/icon.svg', type: 'image/svg+xml' },
-      { url: '/assets/icon-192.png', sizes: '192x192', type: 'image/png' }
+      { url: '/assets/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/assets/icon-512.png', sizes: '512x512', type: 'image/png' }
     ],
     apple: [{ url: '/assets/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
     shortcut: '/assets/favicon.ico'

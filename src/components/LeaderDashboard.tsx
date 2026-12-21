@@ -36,7 +36,13 @@ interface ToastItem {
   message: string;
 }
 
-export function LeaderDashboard({ onLock }: { onLock: () => void }) {
+export function LeaderDashboard({
+  leaderPin,
+  onLock
+}: {
+  leaderPin: string;
+  onLock: () => void;
+}) {
   const firebaseReady = isFirebaseConfigured();
   const [members, setMembers] = useState<UserProfileDoc[]>([]);
   const [loadingMembers, setLoadingMembers] = useState(true);
@@ -47,6 +53,12 @@ export function LeaderDashboard({ onLock }: { onLock: () => void }) {
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [busyMap, setBusyMap] = useState<Record<string, boolean>>({});
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  // Push Notification Panel State
+  const [pushTitle, setPushTitle] = useState('تذكير لطيف من امتنان 🌸');
+  const [pushBody, setPushBody] = useState('لا تنسي متابعة عاداتكِ اليومية وإنجاز مهامكِ يا جميلة ✨');
+  const [pushTargetUrl, setPushTargetUrl] = useState<'/' | '/leader'>('/');
+  const [pushFeedback, setPushFeedback] = useState<string | null>(null);
 
   // Logs modal state
   const [selectedLogsMember, setSelectedLogsMember] = useState<UserProfileDoc | null>(null);
@@ -234,6 +246,64 @@ export function LeaderDashboard({ onLock }: { onLock: () => void }) {
     }
   };
 
+  const handleSendPush = async (target: { broadcast: true } | { broadcast: false; uid: string; name: string }) => {
+    const busyKey = target.broadcast ? 'push_ALL' : `push_${target.uid}`;
+    setBusyMap((prev) => ({ ...prev, [busyKey]: true }));
+    setPushFeedback(null);
+    try {
+      const res = await fetch('/api/push/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pin: leaderPin,
+          broadcast: target.broadcast,
+          uid: target.broadcast ? undefined : target.uid,
+          title: pushTitle.trim() || 'تذكير لطيف من امتنان 🌸',
+          body: pushBody.trim() || 'لا تنسي متابعة عاداتكِ اليومية يا جميلة ✨',
+          url: pushTargetUrl
+        })
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        sent?: number;
+        failed?: number;
+        totalSubscriptions?: number;
+        message?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !data.ok) {
+        const errMsg = data.error || `تعذّر إرسال الإشعار (${res.status})`;
+        setPushFeedback(`⚠️ ${errMsg}`);
+        pushToast(errMsg);
+        return;
+      }
+
+      if (data.totalSubscriptions === 0) {
+        const info =
+          data.message ||
+          (target.broadcast
+            ? 'لا توجد أجهزة مفعّلة للإشعارات بعد.'
+            : `${target.name} لم يفعّل الإشعارات على جهازه بعد.`);
+        setPushFeedback(`ℹ️ ${info}`);
+        pushToast(info);
+        return;
+      }
+
+      const summary = target.broadcast
+        ? `تم إرسال الإشعار إلى ${data.sent} جهاز بنجاح 🔔${data.failed ? ` (فشل ${data.failed})` : ''}`
+        : `تم إرسال إشعار تجريبي إلى ${target.name} (${data.sent} جهاز) 🔔✨`;
+      setPushFeedback(`✓ ${summary}`);
+      pushToast(summary);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذّر الاتصال بخادم الإشعارات.';
+      setPushFeedback(`⚠️ ${msg}`);
+      pushToast(msg);
+    } finally {
+      setBusyMap((prev) => ({ ...prev, [busyKey]: false }));
+    }
+  };
+
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -316,6 +386,56 @@ export function LeaderDashboard({ onLock }: { onLock: () => void }) {
         </div>
       </section>
 
+      {/* Leader Push Notification Broadcast Panel */}
+      <section className="leader-push-panel" aria-label="إرسال إشعارات Web Push">
+        <div className="leader-push-head">
+          <div>
+            <h2>🔔 إرسال إشعار تجريبي (Web Push)</h2>
+            <p className="drawer-hint">
+              أرسل إشعاراً فورياً لأجهزة المشتركين المثبّتين للتطبيق على الشاشة الرئيسية (iOS / Android)
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={Boolean(busyMap['push_ALL'])}
+            onClick={() => handleSendPush({ broadcast: true })}
+          >
+            {busyMap['push_ALL'] ? 'جاري الإرسال...' : '🔔 إرسال إشعار للجميع'}
+          </button>
+        </div>
+
+        <div className="leader-push-inputs">
+          <input
+            type="text"
+            className="form-input"
+            placeholder="عنوان الإشعار"
+            value={pushTitle}
+            onChange={(e) => setPushTitle(e.target.value)}
+            maxLength={80}
+          />
+          <input
+            type="text"
+            className="form-input"
+            placeholder="نص الإشعار..."
+            value={pushBody}
+            onChange={(e) => setPushBody(e.target.value)}
+            maxLength={180}
+          />
+          <select
+            className="form-input leader-push-select"
+            value={pushTargetUrl}
+            onChange={(e) => setPushTargetUrl(e.target.value === '/leader' ? '/leader' : '/')}
+            aria-label="المسار عند فتح الإشعار"
+          >
+            <option value="/">فتح الصفحة الرئيسية (/)</option>
+            <option value="/leader">فتح لوحة الليدر (/leader)</option>
+          </select>
+        </div>
+
+        {pushFeedback && <div className="leader-push-feedback">{pushFeedback}</div>}
+      </section>
+
       {/* Search & Filter Toolbar */}
       <section className="leader-toolbar">
         <input
@@ -373,7 +493,7 @@ export function LeaderDashboard({ onLock }: { onLock: () => void }) {
                       <th>النقاط</th>
                       <th>العقوبات</th>
                       <th>آخر تحديث</th>
-                      <th>السجل</th>
+                      <th>إجراءات</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -428,13 +548,29 @@ export function LeaderDashboard({ onLock }: { onLock: () => void }) {
                           </div>
                         </td>
                         <td>
-                          <button
-                            type="button"
-                            className="btn btn-soft btn-sm"
-                            onClick={() => setSelectedLogsMember(item.member)}
-                          >
-                            📜 السجل
-                          </button>
+                          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={Boolean(busyMap[`push_${item.member.uid}`])}
+                              onClick={() =>
+                                handleSendPush({
+                                  broadcast: false,
+                                  uid: item.member.uid,
+                                  name: item.member.name
+                                })
+                              }
+                            >
+                              {busyMap[`push_${item.member.uid}`] ? '...' : '🔔 إشعار'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-soft btn-sm"
+                              onClick={() => setSelectedLogsMember(item.member)}
+                            >
+                              📜 السجل
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -662,10 +798,26 @@ export function LeaderDashboard({ onLock }: { onLock: () => void }) {
                     <div className="member-card-footer">
                       <button
                         type="button"
-                        className="btn btn-soft btn-sm btn-full"
+                        className="btn btn-primary btn-sm"
+                        style={{ flex: 1 }}
+                        disabled={Boolean(busyMap[`push_${member.uid}`])}
+                        onClick={() =>
+                          handleSendPush({
+                            broadcast: false,
+                            uid: member.uid,
+                            name: member.name
+                          })
+                        }
+                      >
+                        {busyMap[`push_${member.uid}`] ? 'جاري الإرسال...' : '🔔 إرسال إشعار تجريبي'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-sm"
+                        style={{ flex: 1 }}
                         onClick={() => setSelectedLogsMember(member)}
                       >
-                        📜 عرض سجل النشاط الكامل لحظياً
+                        📜 السجل اللحظي
                       </button>
                     </div>
                   </article>

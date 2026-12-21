@@ -8,6 +8,13 @@ import {
   isFirebaseConfigured
 } from '@/lib/firebase';
 import {
+  getExistingPushSubscription,
+  isIosDevice,
+  isStandalonePwa,
+  registerImtinanServiceWorker,
+  subscribeUserToWebPush
+} from '@/lib/push-client';
+import {
   DEFAULT_PUNISHMENTS,
   abortStudySession,
   applyDailyRollover,
@@ -106,6 +113,10 @@ export function ImtinanTracker({
   );
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>('default');
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [isIosBrowserHint, setIsIosBrowserHint] = useState(false);
+  const [isStandalone, setIsStandalone] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [dismissedBannerIds, setDismissedBannerIds] = useState<string[]>([]);
 
@@ -429,34 +440,58 @@ export function ImtinanTracker({
     };
   }, [firebaseReady, uid, memberName, member, todayDateKey, syncNow]);
 
-  // Browser notification permission check
+  // PWA mode detection, Service Worker registration & existing Web Push subscription check
   useEffect(() => {
-    if (typeof window === 'undefined' || !('Notification' in window)) {
-      setNotifPermission('unsupported');
-      return;
-    }
-    setNotifPermission(Notification.permission);
-  }, []);
+    if (typeof window === 'undefined') return;
 
-  const requestNotificationPermission = useCallback(() => {
-    if (typeof window === 'undefined' || !('Notification' in window)) return;
-    if (Notification.permission === 'default') {
-      Notification.requestPermission()
-        .then((perm) => {
-          setNotifPermission(perm);
-          showToast(
-            perm === 'granted'
-              ? 'تم تفعيل تنبيهات المتصفح بنجاح 🔔'
-              : 'يمكنكِ تفعيل التنبيهات لاحقاً من إعدادات المتصفح'
-          );
-        })
-        .catch(() => {});
-    } else if (Notification.permission === 'granted') {
-      showToast('تنبيهات المتصفح مفعّلة وجاهزة ✨');
+    const standalone = isStandalonePwa();
+    const ios = isIosDevice();
+    setIsStandalone(standalone);
+    setIsIosBrowserHint(ios && !standalone);
+
+    if (!('Notification' in window)) {
+      setNotifPermission('unsupported');
     } else {
-      showToast('يرجى السماح بالتنبيهات من أيقونة القفل في شريط المتصفح');
+      setNotifPermission(Notification.permission);
     }
-  }, [showToast]);
+
+    registerImtinanServiceWorker().then(() => {
+      getExistingPushSubscription().then((existingSub) => {
+        if (existingSub) {
+          setPushSubscribed(true);
+          // Ensure Firestore has this device's push subscription under users/{uid}/pushSubscriptions
+          fetch('/api/push/subscribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              uid,
+              memberName,
+              subscription: existingSub.toJSON(),
+              userAgent: navigator.userAgent || ''
+            })
+          }).catch(() => {});
+        }
+      });
+    });
+  }, [uid, memberName]);
+
+  const handleEnablePushNotifications = useCallback(async () => {
+    if (pushBusy) return;
+    setPushBusy(true);
+    try {
+      const result = await subscribeUserToWebPush({ uid, memberName });
+      setNotifPermission(result.permission);
+      if (result.ok) {
+        setPushSubscribed(true);
+      }
+      showToast(result.message);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذّر تفعيل الإشعارات.';
+      showToast(msg);
+    } finally {
+      setPushBusy(false);
+    }
+  }, [pushBusy, uid, memberName, showToast]);
 
   const sendBrowserWarningNotification = useCallback((habit: Habit) => {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
@@ -1195,6 +1230,34 @@ export function ImtinanTracker({
             </div>
           )}
 
+          {/* iOS Safari Browser Hint (when NOT opened from Home Screen) */}
+          {isIosBrowserHint && (
+            <div className="ios-pwa-hint" role="note">
+              <span aria-hidden="true">📲</span>
+              <span>
+                لتصلك الإشعارات، أضف التطبيق للشاشة الرئيسية (مشاركة ← إضافة إلى الصفحة الرئيسية)
+              </span>
+            </div>
+          )}
+
+          {/* Standalone PWA Prominent Push Activation Banner (iOS / Android Home Screen) */}
+          {isStandalone && !pushSubscribed && notifPermission !== 'unsupported' && (
+            <div className="pwa-push-banner" role="region" aria-label="تفعيل الإشعارات الفورية">
+              <div className="pwa-push-text">
+                <strong>🔔 فعّلي الإشعارات الفورية على جهازكِ</strong>
+                <span>ليصلك تذكير الماء والقهوة والمذاكرة والنوم حتى والتطبيق مغلق ✨</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={pushBusy}
+                onClick={handleEnablePushNotifications}
+              >
+                {pushBusy ? 'جاري التفعيل...' : 'تفعيل الإشعارات 🔔'}
+              </button>
+            </div>
+          )}
+
           {/* Brand & Controls Header */}
           <div className="header-top">
             <div className="brand-group">
@@ -1213,21 +1276,25 @@ export function ImtinanTracker({
             <div className="header-actions">
               <button
                 type="button"
-                className={`pill-btn ${notifPermission === 'granted' ? 'notif-granted' : ''}`}
-                disabled={notifPermission === 'unsupported'}
-                onClick={requestNotificationPermission}
+                className={`pill-btn ${pushSubscribed || notifPermission === 'granted' ? 'notif-granted' : ''}`}
+                disabled={pushBusy || (notifPermission === 'unsupported' && !isIosBrowserHint)}
+                onClick={handleEnablePushNotifications}
               >
                 <span className="pill-icon" aria-hidden="true">
                   🔔
                 </span>
                 <span>
-                  {notifPermission === 'unsupported'
-                    ? 'التنبيهات غير مدعومة'
-                    : notifPermission === 'granted'
-                      ? 'التنبيهات مفعّلة ✓'
-                      : notifPermission === 'denied'
-                        ? 'التنبيهات محظورة'
-                        : 'تفعيل التنبيهات'}
+                  {pushBusy
+                    ? 'جاري التفعيل...'
+                    : pushSubscribed
+                      ? 'الإشعارات مفعّلة ✓'
+                      : notifPermission === 'unsupported'
+                        ? isIosBrowserHint
+                          ? 'أضف للشاشة الرئيسية'
+                          : 'التنبيهات غير مدعومة'
+                        : notifPermission === 'denied'
+                          ? 'الإشعارات محظورة'
+                          : 'تفعيل الإشعارات'}
                 </span>
               </button>
 

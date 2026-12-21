@@ -5,19 +5,19 @@ import Link from 'next/link';
 import { verifyLeaderPin } from '@/lib/firebase';
 import { LeaderDashboard } from '@/components/LeaderDashboard';
 
-const LEADER_PIN_SESSION_KEY = 'imtinan_leader_pin_unlocked_v1';
+const LEADER_PIN_SESSION_KEY = 'imtinan_leader_pin_value_v1';
 
 export default function LeaderPage() {
   const [hydrated, setHydrated] = useState(false);
-  const [unlocked, setUnlocked] = useState(false);
+  const [verifiedPin, setVerifiedPin] = useState<string | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
 
   useEffect(() => {
     try {
       const saved = window.sessionStorage.getItem(LEADER_PIN_SESSION_KEY);
-      if (saved === '1') {
-        setUnlocked(true);
+      if (saved && verifyLeaderPin(saved)) {
+        setVerifiedPin(saved);
       }
     } catch {
       // Ignore sessionStorage errors
@@ -27,12 +27,13 @@ export default function LeaderPage() {
 
   function handlePinSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (verifyLeaderPin(pinInput)) {
+    const trimmed = pinInput.trim();
+    if (verifyLeaderPin(trimmed)) {
       setPinError(null);
-      setUnlocked(true);
+      setVerifiedPin(trimmed);
       setPinInput('');
       try {
-        window.sessionStorage.setItem(LEADER_PIN_SESSION_KEY, '1');
+        window.sessionStorage.setItem(LEADER_PIN_SESSION_KEY, trimmed);
       } catch {
         // Ignore sessionStorage errors
       }
@@ -42,7 +43,7 @@ export default function LeaderPage() {
   }
 
   function handleLock() {
-    setUnlocked(false);
+    setVerifiedPin(null);
     setPinInput('');
     setPinError(null);
     try {
@@ -61,7 +62,7 @@ export default function LeaderPage() {
     );
   }
 
-  if (!unlocked) {
+  if (!verifiedPin) {
     return (
       <div className="auth-shell">
         <div className="auth-card">
@@ -121,5 +122,5 @@ export default function LeaderPage() {
     );
   }
 
-  return <LeaderDashboard onLock={handleLock} />;
+  return <LeaderDashboard leaderPin={verifiedPin} onLock={handleLock} />;
 }
