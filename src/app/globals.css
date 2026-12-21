@@ -2344,3 +2344,60 @@ input {
   font-size: 0.74rem;
   color: var(--text-muted);
 }
+
+/* Sync Retry Button & Real Firestore Error Banner */
+.sync-retry-btn {
+  border: 1px solid var(--border-pink);
+  background: var(--surface-white);
+  color: var(--accent-rose);
+  border-radius: var(--radius-pill);
+  padding: 0.22rem 0.72rem;
+  font-size: 0.76rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.sync-retry-btn:hover:not(:disabled) {
+  background: var(--bg-blush);
+  border-color: var(--accent-rose);
+}
+
+.sync-retry-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.sync-error-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  background: #FEF2F2;
+  border: 1.5px solid #FCA5A5;
+  border-radius: var(--radius-card);
+  padding: 0.8rem 1.1rem;
+  color: #991B1B;
+  font-size: 0.84rem;
+}
+
+.sync-error-details {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.sync-error-code {
+  font-size: 0.78rem;
+  color: #7F1D1D;
+  word-break: break-word;
+}
+
+.sync-error-banner code {
+  background: rgba(255, 255, 255, 0.85);
+  padding: 0.05rem 0.35rem;
+  border-radius: 0.3rem;
+  font-weight: 700;
+}

@@ -2,7 +2,11 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { isFirebaseConfigured } from '@/lib/firebase';
+import {
+  firebaseConfig,
+  formatFirestoreError,
+  isFirebaseConfigured
+} from '@/lib/firebase';
 import {
   CORE_HABIT_TEMPLATES,
   createHabit,
@@ -73,9 +77,9 @@ export function LeaderDashboard({ onLock }: { onLock: () => void }) {
         setLoadingMembers(false);
       },
       (err) => {
+        const parsed = formatFirestoreError(err);
         setFirestoreError(
-          err.message ||
-            'تعذّر قراءة بيانات المشتركين من Firestore. تأكد من تحديث قواعد firestore.rules للسماح بالقراءة والكتابة المباشرة.'
+          `خطأ Firestore (${firebaseConfig.projectId}) [${parsed.code}]: ${parsed.message}`
         );
         setLoadingMembers(false);
       }
@@ -246,7 +250,9 @@ export function LeaderDashboard({ onLock }: { onLock: () => void }) {
             <span className="role-badge is-leader">👑 الليدر</span>
             <span className={`sync-pill ${firebaseReady ? 'synced' : 'offline'}`}>
               <span className="sync-dot" aria-hidden="true" />
-              {firebaseReady ? 'متصل بـ Firestore (onSnapshot) ☁️' : 'Firebase غير مضبوط'}
+              {firebaseReady
+                ? `متصل بـ Firestore (${firebaseConfig.projectId}) ☁️`
+                : 'Firebase غير مضبوط'}
             </span>
           </div>
 

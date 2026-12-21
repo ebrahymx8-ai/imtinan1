@@ -2,7 +2,11 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { isFirebaseConfigured } from '@/lib/firebase';
+import {
+  firebaseConfig,
+  formatFirestoreError,
+  isFirebaseConfigured
+} from '@/lib/firebase';
 import {
   DEFAULT_PUNISHMENTS,
   abortStudySession,
@@ -89,9 +93,18 @@ export function ImtinanTracker({
   const [renameDraft, setRenameDraft] = useState(member.name);
 
   const [now, setNow] = useState<number>(() => Date.now());
-  const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'offline'>(
-    firebaseReady ? 'syncing' : 'offline'
+  const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'error'>(
+    firebaseReady ? 'syncing' : 'error'
   );
+  const [syncError, setSyncError] = useState<{ code: string; message: string } | null>(
+    firebaseReady
+      ? null
+      : {
+          code: 'firebase/not-configured',
+          message: 'لم يتم ضبط معرف مشروع Firebase (NEXT_PUBLIC_FIREBASE_PROJECT_ID).'
+        }
+  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>('default');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [dismissedBannerIds, setDismissedBannerIds] = useState<string[]>([]);
@@ -261,17 +274,59 @@ export function ImtinanTracker({
         setSyncStatus('syncing');
         syncDayStateToCloud(uid, memberName, enriched, logEntry)
           .then(() => {
+            setSyncError(null);
+            setLastSyncedAt(Date.now());
             setSyncStatus('synced');
           })
-          .catch(() => {
-            setSyncStatus('offline');
+          .catch((err) => {
+            const parsed = formatFirestoreError(err);
+            console.error('[Imtinan Firestore write error]', parsed, err);
+            setSyncError(parsed);
+            setSyncStatus('error');
           });
       }
     },
     [firebaseReady, uid, memberName]
   );
 
-  // Real-time Firestore subscription for today's document
+  const syncNow = useCallback(
+    async (showFeedback: boolean = false) => {
+      if (!firebaseReady || !uid) {
+        const errObj = {
+          code: 'firebase/not-configured',
+          message: 'إعدادات Firebase غير مكتملة.'
+        };
+        setSyncError(errObj);
+        setSyncStatus('error');
+        return;
+      }
+
+      const ts = Date.now();
+      lastLocalWriteAtRef.current = ts;
+      setSyncStatus('syncing');
+      try {
+        await upsertDirectMemberProfile(member);
+        await syncDayStateToCloud(uid, memberName, stateRef.current);
+        setSyncError(null);
+        setLastSyncedAt(Date.now());
+        setSyncStatus('synced');
+        if (showFeedback) {
+          showToast(`تمت المزامنة مع Firestore (${firebaseConfig.projectId}) بنجاح ☁️✨`);
+        }
+      } catch (err) {
+        const parsed = formatFirestoreError(err);
+        console.error('[Imtinan Firestore syncNow error]', parsed, err);
+        setSyncError(parsed);
+        setSyncStatus('error');
+        if (showFeedback) {
+          showToast(`فشلت المزامنة (${parsed.code}): ${parsed.message}`);
+        }
+      }
+    },
+    [firebaseReady, uid, member, memberName, showToast]
+  );
+
+  // Real-time Firestore subscription + immediate initial sync on load
   const todayDateKey = state.lastActiveDate || getLocalDateKey(now);
 
   useEffect(() => {
@@ -281,24 +336,65 @@ export function ImtinanTracker({
     setState(localInitial);
 
     if (!firebaseReady) {
-      setSyncStatus('offline');
+      setSyncStatus('error');
+      setSyncError({
+        code: 'firebase/not-configured',
+        message: 'لم يتم ضبط إعدادات Firebase.'
+      });
       return;
     }
 
+    let cancelled = false;
     setSyncStatus('syncing');
-    upsertDirectMemberProfile(member).catch(() => {});
+
+    // Immediately attempt profile + state sync on page load
+    (async () => {
+      try {
+        await upsertDirectMemberProfile(member);
+        await syncDayStateToCloud(uid, memberName, stateRef.current, {
+          action: 'session_sync',
+          message: 'مزامنة تلقائية عند فتح التطبيق ☁️'
+        });
+        if (!cancelled) {
+          setSyncError(null);
+          setLastSyncedAt(Date.now());
+          setSyncStatus('synced');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const parsed = formatFirestoreError(err);
+          console.error('[Imtinan Firestore initial sync error]', parsed, err);
+          setSyncError(parsed);
+          setSyncStatus('error');
+        }
+      }
+    })();
+
     const unsub = subscribeTodayDayState(
       uid,
       todayDateKey,
       (remoteState, remoteUpdatedAtMs) => {
+        if (cancelled) return;
         if (!remoteState) {
-          // Seed cloud with initial day state so Leader immediately sees this member
           syncDayStateToCloud(uid, memberName, stateRef.current, {
             action: 'day_initialized',
             message: 'بدأ يومه اليومي في امتنان 🌸'
           })
-            .then(() => setSyncStatus('synced'))
-            .catch(() => setSyncStatus('offline'));
+            .then(() => {
+              if (!cancelled) {
+                setSyncError(null);
+                setLastSyncedAt(Date.now());
+                setSyncStatus('synced');
+              }
+            })
+            .catch((err) => {
+              if (!cancelled) {
+                const parsed = formatFirestoreError(err);
+                console.error('[Imtinan Firestore seed error]', parsed, err);
+                setSyncError(parsed);
+                setSyncStatus('error');
+              }
+            });
           return;
         }
 
@@ -308,15 +404,30 @@ export function ImtinanTracker({
           setState(remoteState);
           saveLocalState(remoteState, uid);
         }
+        setSyncError(null);
+        setLastSyncedAt(Date.now());
         setSyncStatus('synced');
       },
-      () => {
-        setSyncStatus('offline');
+      (err) => {
+        if (cancelled) return;
+        const parsed = formatFirestoreError(err);
+        console.error('[Imtinan Firestore onSnapshot error]', parsed, err);
+        setSyncError(parsed);
+        setSyncStatus('error');
       }
     );
 
-    return () => unsub();
-  }, [firebaseReady, uid, memberName, member, todayDateKey]);
+    const handleOnline = () => {
+      syncNow(false);
+    };
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      cancelled = true;
+      unsub();
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [firebaseReady, uid, memberName, member, todayDateKey, syncNow]);
 
   // Browser notification permission check
   useEffect(() => {
@@ -1026,14 +1137,29 @@ export function ImtinanTracker({
               )}
 
               <span className="role-badge is-leader">⭐ {state.points || 0} نقطة</span>
-              <span className={`sync-pill ${syncStatus}`}>
+              <span
+                className={`sync-pill ${syncStatus === 'error' ? 'offline' : syncStatus}`}
+                title={
+                  lastSyncedAt
+                    ? `آخر مزامنة (${firebaseConfig.projectId}): ${formatClockTime(lastSyncedAt)}`
+                    : `مشروع Firestore: ${firebaseConfig.projectId}`
+                }
+              >
                 <span className="sync-dot" aria-hidden="true" />
                 {syncStatus === 'synced'
-                  ? 'متصل سحابياً ☁️'
+                  ? `متصل سحابياً (${firebaseConfig.projectId}) ☁️`
                   : syncStatus === 'syncing'
                     ? 'جاري المزامنة...'
-                    : 'حفظ محلي (أوفلاين)'}
+                    : `خطأ مزامنة (${syncError?.code || 'offline'})`}
               </span>
+              <button
+                type="button"
+                className="sync-retry-btn"
+                disabled={syncStatus === 'syncing'}
+                onClick={() => syncNow(true)}
+              >
+                {syncStatus === 'syncing' ? 'جاري المزامنة...' : '↻ إعادة مزامنة الآن'}
+              </button>
             </div>
 
             <div className="user-bar-actions">
@@ -1046,6 +1172,28 @@ export function ImtinanTracker({
               </button>
             </div>
           </div>
+
+          {/* Firestore Sync Error Banner (shows real error code + message) */}
+          {syncError && (
+            <div className="sync-error-banner" role="alert">
+              <div className="sync-error-details">
+                <strong>
+                  ⚠️ فشل الحفظ في Firestore (المشروع: <code>{firebaseConfig.projectId}</code>)
+                </strong>
+                <div className="sync-error-code" dir="ltr">
+                  <code>{syncError.code}</code> — {syncError.message}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-danger-soft btn-sm"
+                disabled={syncStatus === 'syncing'}
+                onClick={() => syncNow(true)}
+              >
+                ↻ إعادة مزامنة الآن
+              </button>
+            </div>
+          )}
 
           {/* Brand & Controls Header */}
           <div className="header-top">
