@@ -65,9 +65,13 @@ export async function getExistingPushSubscription(): Promise<PushSubscription | 
   }
 }
 
+export const IOS_PUSH_GUIDE_MESSAGE =
+  'لتصلك الإشعارات على الآيفون، أضف التطبيق للشاشة الرئيسية: زر المشاركة ⬆️ ← إضافة إلى الصفحة الرئيسية، ثم افتحه من الأيقونة واضغط تفعيل الإشعارات';
+
 export interface SubscribePushResult {
   ok: boolean;
   permission: NotificationPermission | 'unsupported';
+  needsIosHomeScreen?: boolean;
   message: string;
 }
 
@@ -75,7 +79,7 @@ export async function subscribeUserToWebPush(params: {
   uid: string;
   memberName: string;
 }): Promise<SubscribePushResult> {
-  if (typeof window === 'undefined' || !('Notification' in window)) {
+  if (typeof window === 'undefined') {
     return {
       ok: false,
       permission: 'unsupported',
@@ -83,12 +87,21 @@ export async function subscribeUserToWebPush(params: {
     };
   }
 
+  // On iOS Safari (outside Home Screen PWA), Notification API is unavailable — show install guide
   if (isIosDevice() && !isStandalonePwa()) {
     return {
       ok: false,
-      permission: Notification.permission,
-      message:
-        'لتصلك الإشعارات، أضف التطبيق للشاشة الرئيسية (مشاركة ← إضافة إلى الصفحة الرئيسية).'
+      permission: 'Notification' in window ? Notification.permission : 'unsupported',
+      needsIosHomeScreen: true,
+      message: IOS_PUSH_GUIDE_MESSAGE
+    };
+  }
+
+  if (!('Notification' in window)) {
+    return {
+      ok: false,
+      permission: 'unsupported',
+      message: 'هذا المتصفح لا يدعم الإشعارات.'
     };
   }
 

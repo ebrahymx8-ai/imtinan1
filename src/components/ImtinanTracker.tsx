@@ -8,6 +8,7 @@ import {
   isFirebaseConfigured
 } from '@/lib/firebase';
 import {
+  IOS_PUSH_GUIDE_MESSAGE,
   getExistingPushSubscription,
   isIosDevice,
   isStandalonePwa,
@@ -117,6 +118,7 @@ export function ImtinanTracker({
   const [pushBusy, setPushBusy] = useState(false);
   const [isIosBrowserHint, setIsIosBrowserHint] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
+  const [showIosGuideModal, setShowIosGuideModal] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [dismissedBannerIds, setDismissedBannerIds] = useState<string[]>([]);
 
@@ -477,10 +479,18 @@ export function ImtinanTracker({
 
   const handleEnablePushNotifications = useCallback(async () => {
     if (pushBusy) return;
+    if (isIosDevice() && !isStandalonePwa()) {
+      setShowIosGuideModal(true);
+      return;
+    }
     setPushBusy(true);
     try {
       const result = await subscribeUserToWebPush({ uid, memberName });
       setNotifPermission(result.permission);
+      if (result.needsIosHomeScreen) {
+        setShowIosGuideModal(true);
+        return;
+      }
       if (result.ok) {
         setPushSubscribed(true);
       }
@@ -1276,8 +1286,8 @@ export function ImtinanTracker({
             <div className="header-actions">
               <button
                 type="button"
-                className={`pill-btn ${pushSubscribed || notifPermission === 'granted' ? 'notif-granted' : ''}`}
-                disabled={pushBusy || (notifPermission === 'unsupported' && !isIosBrowserHint)}
+                className={`pill-btn ${pushSubscribed ? 'notif-granted' : ''}`}
+                disabled={pushBusy}
                 onClick={handleEnablePushNotifications}
               >
                 <span className="pill-icon" aria-hidden="true">
@@ -1288,13 +1298,7 @@ export function ImtinanTracker({
                     ? 'جاري التفعيل...'
                     : pushSubscribed
                       ? 'الإشعارات مفعّلة ✓'
-                      : notifPermission === 'unsupported'
-                        ? isIosBrowserHint
-                          ? 'أضف للشاشة الرئيسية'
-                          : 'التنبيهات غير مدعومة'
-                        : notifPermission === 'denied'
-                          ? 'الإشعارات محظورة'
-                          : 'تفعيل الإشعارات'}
+                      : 'تفعيل الإشعارات'}
                 </span>
               </button>
 
@@ -2143,6 +2147,44 @@ export function ImtinanTracker({
             </div>
           </aside>
         </>
+      )}
+
+      {/* iOS Home Screen Push Guide Modal */}
+      {showIosGuideModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowIosGuideModal(false);
+          }}
+        >
+          <div className="modal-card">
+            <div className="modal-header">
+              <h2 className="modal-title">تفعيل الإشعارات على الآيفون 🔔</h2>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setShowIosGuideModal(false)}
+                aria-label="إغلاق"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="modal-body">
+              <p className="confirm-warning-text">{IOS_PUSH_GUIDE_MESSAGE}</p>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setShowIosGuideModal(false)}
+                >
+                  حسناً، فهمت 🌸
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Toasts */}
