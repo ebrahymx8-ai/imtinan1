@@ -146,22 +146,25 @@ export async function savePushSubscriptionToFirestore(params: {
   }
 
   // Mark pushEnabled on parent users/{uid} document without overwriting other fields
-  const userPatchUrl = `${baseUrl}/users/${safeUid}?updateMask.fieldPaths=pushEnabled&updateMask.fieldPaths=pushUpdatedAtMs${
-    params.memberName ? '&updateMask.fieldPaths=name' : ''
-  }`;
-  const userFields: Record<string, FirestoreValue> = {
-    pushEnabled: { booleanValue: true },
-    pushUpdatedAtMs: { integerValue: String(now) }
-  };
-  if (params.memberName) {
-    userFields.name = { stringValue: params.memberName.trim() };
-  }
+  // For the dedicated 'leader' subscription namespace, skip creating a member row doc
+  if (params.uid !== 'leader') {
+    const userPatchUrl = `${baseUrl}/users/${safeUid}?updateMask.fieldPaths=pushEnabled&updateMask.fieldPaths=pushUpdatedAtMs${
+      params.memberName ? '&updateMask.fieldPaths=name' : ''
+    }`;
+    const userFields: Record<string, FirestoreValue> = {
+      pushEnabled: { booleanValue: true },
+      pushUpdatedAtMs: { integerValue: String(now) }
+    };
+    if (params.memberName) {
+      userFields.name = { stringValue: params.memberName.trim() };
+    }
 
-  await fetch(userPatchUrl, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fields: userFields })
-  }).catch(() => {});
+    await fetch(userPatchUrl, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: userFields })
+    }).catch(() => {});
+  }
 
   return { subId, projectId: firebaseConfig.projectId };
 }
@@ -209,7 +212,7 @@ export async function listAllUserIdsFromFirestore(): Promise<string[]> {
       const parts = (doc.name || '').split('/');
       return parts[parts.length - 1] || '';
     })
-    .filter(Boolean);
+    .filter((id) => Boolean(id) && id !== 'leader');
 }
 
 async function deleteAllDocsInSubcollection(uid: string, subcollection: string): Promise<number> {

@@ -310,23 +310,25 @@ export function subscribeAllMembers(
   return onSnapshot(
     collection(db, 'users'),
     (snap) => {
-      const list: UserProfileDoc[] = snap.docs.map((d) => {
-        const data = d.data() as Partial<UserProfileDoc>;
-        return {
-          uid: d.id,
-          name: data.name || 'مشتركة امتنان',
-          points:
-            typeof data.todaySummary?.points === 'number'
-              ? data.todaySummary.points
-              : typeof data.points === 'number'
-                ? data.points
-                : 0,
-          createdAtMs: data.createdAtMs || Date.now(),
-          updatedAtMs: data.updatedAtMs || Date.now(),
-          todayKey: data.todayKey,
-          todaySummary: data.todaySummary
-        };
-      });
+      const list: UserProfileDoc[] = snap.docs
+        .filter((d) => d.id !== 'leader')
+        .map((d) => {
+          const data = d.data() as Partial<UserProfileDoc>;
+          return {
+            uid: d.id,
+            name: data.name || 'مشتركة امتنان',
+            points:
+              typeof data.todaySummary?.points === 'number'
+                ? data.todaySummary.points
+                : typeof data.points === 'number'
+                  ? data.points
+                  : 0,
+            createdAtMs: data.createdAtMs || Date.now(),
+            updatedAtMs: data.updatedAtMs || Date.now(),
+            todayKey: data.todayKey,
+            todaySummary: data.todaySummary
+          };
+        });
       list.sort(
         (a, b) =>
           (b.todaySummary?.lastActivityAt || b.updatedAtMs) -

@@ -609,6 +609,22 @@ export function ImtinanTracker({
     startNextPunishmentModal();
   }, [activePunishmentJob, startNextPunishmentModal]);
 
+  const notifyLeaderHabitCompleted = useCallback(
+    (habitName: string, details?: string) => {
+      fetch('/api/push/notify-leader', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event: 'habit_completed',
+          memberName,
+          habitName,
+          details
+        })
+      }).catch(() => {});
+    },
+    [memberName]
+  );
+
   // Live 1-second tick loop for countdowns, auto-complete, warnings, expiry & rollover
   useEffect(() => {
     const runTick = () => {
@@ -647,6 +663,7 @@ export function ImtinanTracker({
           playSoftChime('celebrate');
           launchConfetti();
           showToast('أحسنتِ! أتممتِ جلسة المذاكرة الكاملة (+30 نقطة) 🎉📚');
+          notifyLeaderHabitCompleted(habit.name, 'جلسة كاملة');
           return completed;
         }
 
@@ -731,7 +748,15 @@ export function ImtinanTracker({
       clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [commitState, enqueuePunishment, launchConfetti, playSoftChime, sendBrowserWarningNotification, showToast]);
+  }, [
+    commitState,
+    enqueuePunishment,
+    launchConfetti,
+    notifyLeaderHabitCompleted,
+    playSoftChime,
+    sendBrowserWarningNotification,
+    showToast
+  ]);
 
   // Habit Card Actions
   const handleHabitAction = useCallback(
@@ -773,6 +798,7 @@ export function ImtinanTracker({
           10
         );
         playSoftChime('celebrate');
+        notifyLeaderHabitCompleted(habit.name, `${updated.cupsToday}/${goal} أكواب`);
         if ((updated.cupsToday || 0) >= goal) {
           launchConfetti();
           showToast(`رائعة! أكملتِ هدف الماء اليومي (${updated.cupsToday}/${goal}) (+10 نقاط) 💧🎉`);
@@ -805,6 +831,7 @@ export function ImtinanTracker({
         playSoftChime('celebrate');
         launchConfetti();
         showToast('بالعافية! تم أخذ جرعة القهوة اليومية (+15 نقطة) ☕✨');
+        notifyLeaderHabitCompleted(habit.name, '1/1 كوب اليوم');
         return;
       }
 
@@ -850,6 +877,7 @@ export function ImtinanTracker({
         playSoftChime('celebrate');
         launchConfetti();
         showToast('مبارك! أتممتِ جلسة المذاكرة بنجاح (+30 نقطة) 🎉📚');
+        notifyLeaderHabitCompleted(habit.name, 'جلسة كاملة');
         return;
       }
 
@@ -904,6 +932,7 @@ export function ImtinanTracker({
           playSoftChime('celebrate');
           launchConfetti();
           showToast('صباح الخير! أتممتِ ساعات النوم الصحية بنجاح (+30 نقطة) ☀️🌸');
+          notifyLeaderHabitCompleted(habit.name, `${habit.minSleepHours || 8} ساعات`);
           return;
         }
         setConfirmWarning({
@@ -941,6 +970,7 @@ export function ImtinanTracker({
         playSoftChime('celebrate');
         launchConfetti();
         showToast(`أحسنتِ! تم إنجاز "${habit.name}" (+15 نقطة) 🌸`);
+        notifyLeaderHabitCompleted(habit.name);
         return;
       }
 
@@ -983,7 +1013,7 @@ export function ImtinanTracker({
         showToast(`تم حذف قسم "${habit.name}"`);
       }
     },
-    [commitState, enqueuePunishment, launchConfetti, playSoftChime, showToast]
+    [commitState, enqueuePunishment, launchConfetti, notifyLeaderHabitCompleted, playSoftChime, showToast]
   );
 
   // Submit Edit Schedule

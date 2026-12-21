@@ -2,37 +2,45 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { verifyLeaderPin } from '@/lib/firebase';
+import { LEADER_PIN, verifyLeaderPin } from '@/lib/firebase';
 import { LeaderDashboard } from '@/components/LeaderDashboard';
-import { setSavedLastRoute } from '@/components/PwaRouteMemory';
+import {
+  LEADER_PIN_STORAGE_KEY,
+  LEADER_UNLOCKED_KEY,
+  clearLeaderPersistence,
+  setSavedLastRoute
+} from '@/components/PwaRouteMemory';
 
-const LEADER_UNLOCK_STORAGE_KEY = 'imtinan_leader_unlocked';
-const LEADER_UNLOCK_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
-
-interface StoredLeaderSession {
-  unlocked: true;
-  pin: string;
-  unlockedAtMs: number;
-  expiresAtMs: number;
-}
-
-function readStoredLeaderPin(): string | null {
+function readPersistedLeaderPin(): string | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(LEADER_UNLOCK_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<StoredLeaderSession>;
+    const unlockedFlag = window.localStorage.getItem(LEADER_UNLOCKED_KEY);
+    if (!unlockedFlag) return null;
+
+    // Support both exact "true" string and legacy JSON object format
+    if (unlockedFlag === 'true') {
+      const savedPin = window.localStorage.getItem(LEADER_PIN_STORAGE_KEY) || LEADER_PIN;
+      if (verifyLeaderPin(savedPin)) {
+        return savedPin;
+      }
+      return LEADER_PIN;
+    }
+
+    const parsed = JSON.parse(unlockedFlag) as { unlocked?: boolean; pin?: string; expiresAtMs?: number };
     if (
       parsed &&
       parsed.unlocked === true &&
       typeof parsed.pin === 'string' &&
-      typeof parsed.expiresAtMs === 'number' &&
-      Date.now() < parsed.expiresAtMs &&
       verifyLeaderPin(parsed.pin)
     ) {
+      // Upgrade legacy format to clean "true" + separate PIN key
+      window.localStorage.setItem(LEADER_UNLOCKED_KEY, 'true');
+      window.localStorage.setItem(LEADER_PIN_STORAGE_KEY, parsed.pin);
       return parsed.pin;
     }
-    window.localStorage.removeItem(LEADER_UNLOCK_STORAGE_KEY);
+
+    window.localStorage.removeItem(LEADER_UNLOCKED_KEY);
+    window.localStorage.removeItem(LEADER_PIN_STORAGE_KEY);
     return null;
   } catch {
     return null;
@@ -47,7 +55,7 @@ export default function LeaderPage() {
 
   useEffect(() => {
     setSavedLastRoute('/leader');
-    const savedPin = readStoredLeaderPin();
+    const savedPin = readPersistedLeaderPin();
     if (savedPin) {
       setVerifiedPin(savedPin);
     }
@@ -63,14 +71,8 @@ export default function LeaderPage() {
       setPinInput('');
       setSavedLastRoute('/leader');
       try {
-        const now = Date.now();
-        const sessionPayload: StoredLeaderSession = {
-          unlocked: true,
-          pin: trimmed,
-          unlockedAtMs: now,
-          expiresAtMs: now + LEADER_UNLOCK_TTL_MS
-        };
-        window.localStorage.setItem(LEADER_UNLOCK_STORAGE_KEY, JSON.stringify(sessionPayload));
+        window.localStorage.setItem(LEADER_UNLOCKED_KEY, 'true');
+        window.localStorage.setItem(LEADER_PIN_STORAGE_KEY, trimmed);
       } catch {
         // Ignore localStorage errors
       }
@@ -83,11 +85,7 @@ export default function LeaderPage() {
     setVerifiedPin(null);
     setPinInput('');
     setPinError(null);
-    try {
-      window.localStorage.removeItem(LEADER_UNLOCK_STORAGE_KEY);
-    } catch {
-      // Ignore localStorage errors
-    }
+    clearLeaderPersistence();
   }
 
   if (!hydrated) {

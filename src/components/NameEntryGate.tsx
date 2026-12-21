@@ -36,6 +36,16 @@ export function NameEntryGate({
     } catch {
       // Offline / local fallback still works immediately
     } finally {
+      // Notify leader device in background when a new member joins
+      fetch('/api/push/notify-leader', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event: 'new_member',
+          memberName: cleanName
+        })
+      }).catch(() => {});
+
       setSubmitting(false);
       onEnter(identity);
     }

@@ -9,6 +9,14 @@ import {
   isFirebaseConfigured
 } from '@/lib/firebase';
 import {
+  IOS_PUSH_GUIDE_MESSAGE,
+  getExistingPushSubscription,
+  isIosDevice,
+  isStandalonePwa,
+  registerImtinanServiceWorker,
+  subscribeUserToWebPush
+} from '@/lib/push-client';
+import {
   CORE_HABIT_TEMPLATES,
   createHabit,
   evaluateHabit,
@@ -56,6 +64,11 @@ export function LeaderDashboard({
   const [busyMap, setBusyMap] = useState<Record<string, boolean>>({});
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
+  // Leader Web Push subscription state
+  const [leaderPushSubscribed, setLeaderPushSubscribed] = useState(false);
+  const [leaderPushBusy, setLeaderPushBusy] = useState(false);
+  const [showLeaderIosGuide, setShowLeaderIosGuide] = useState(false);
+
   // Push Notification Panel State
   const [pushTitle, setPushTitle] = useState('تذكير لطيف من امتنان 🌸');
   const [pushBody, setPushBody] = useState('لا تنسي متابعة عاداتكِ اليومية وإنجاز مهامكِ يا جميلة ✨');
@@ -75,6 +88,56 @@ export function LeaderDashboard({
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3500);
+  };
+
+  // Register SW & keep Leader device push subscription synced under users/leader/pushSubscriptions
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    registerImtinanServiceWorker().then(() => {
+      getExistingPushSubscription().then((existingSub) => {
+        if (existingSub) {
+          setLeaderPushSubscribed(true);
+          fetch('/api/push/subscribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              uid: 'leader',
+              memberName: 'الليدر',
+              subscription: existingSub.toJSON(),
+              userAgent: navigator.userAgent || ''
+            })
+          }).catch(() => {});
+        }
+      });
+    });
+  }, []);
+
+  const handleEnableLeaderPush = async () => {
+    if (leaderPushBusy) return;
+    if (isIosDevice() && !isStandalonePwa()) {
+      setShowLeaderIosGuide(true);
+      return;
+    }
+    setLeaderPushBusy(true);
+    try {
+      const result = await subscribeUserToWebPush({
+        uid: 'leader',
+        memberName: 'الليدر'
+      });
+      if (result.needsIosHomeScreen) {
+        setShowLeaderIosGuide(true);
+        return;
+      }
+      if (result.ok) {
+        setLeaderPushSubscribed(true);
+      }
+      pushToast(result.message);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذّر تفعيل إشعارات الليدر.';
+      pushToast(msg);
+    } finally {
+      setLeaderPushBusy(false);
+    }
   };
 
   // Real-time subscription to all members in Firestore
@@ -418,6 +481,21 @@ export function LeaderDashboard({
           </div>
 
           <div className="user-bar-actions">
+            <button
+              type="button"
+              className={`pill-btn ${leaderPushSubscribed ? 'notif-granted' : 'pill-btn-primary'}`}
+              disabled={leaderPushBusy}
+              onClick={handleEnableLeaderPush}
+            >
+              <span aria-hidden="true">🔔</span>
+              <span>
+                {leaderPushBusy
+                  ? 'جاري التفعيل...'
+                  : leaderPushSubscribed
+                    ? 'إشعارات الليدر مفعّلة ✓'
+                    : 'تفعيل إشعارات الليدر'}
+              </span>
+            </button>
             <Link
               href="/"
               className="leader-nav-link secondary-link"
@@ -1073,6 +1151,44 @@ export function LeaderDashboard({
                   onClick={handleConfirmKickMember}
                 >
                   {kickingUid ? 'جاري الحذف...' : '🚫 تأكيد الطرد والحذف النهائي'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* iOS Home Screen Guide Modal for Leader */}
+      {showLeaderIosGuide && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowLeaderIosGuide(false);
+          }}
+        >
+          <div className="modal-card">
+            <div className="modal-header">
+              <h2 className="modal-title">تفعيل إشعارات الليدر على الآيفون 🔔</h2>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setShowLeaderIosGuide(false)}
+                aria-label="إغلاق"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="modal-body">
+              <p className="confirm-warning-text">{IOS_PUSH_GUIDE_MESSAGE}</p>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setShowLeaderIosGuide(false)}
+                >
+                  حسناً، فهمت 👑
                 </button>
               </div>
             </div>
