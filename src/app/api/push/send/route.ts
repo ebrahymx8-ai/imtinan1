@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import { verifyLeaderPin } from '@/lib/firebase';
 import {
   deletePushSubscription,
