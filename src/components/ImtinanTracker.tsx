@@ -166,6 +166,9 @@ export function ImtinanTracker({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const lastLocalWriteAtRef = useRef<number>(0);
   const sleepCelebratedRef = useRef<boolean>(false);
+  const lastWaterWarnCycleRef = useRef<string | null>(null);
+  const pushSubscribedRef = useRef<boolean>(false);
+  pushSubscribedRef.current = pushSubscribed;
 
   const showToast = useCallback((message: string) => {
     const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -518,22 +521,106 @@ export function ImtinanTracker({
     }
   }, [pushBusy, uid, memberName, showToast]);
 
-  const sendBrowserWarningNotification = useCallback((habit: Habit) => {
-    if (typeof window === 'undefined' || !('Notification' in window)) return;
-    if (Notification.permission !== 'granted') return;
-    const body =
-      habit.type === 'sleep'
-        ? `تنبيه من امتنان: اقترب موعد النوم ${formatTimeString(habit.targetTime || '01:30')}!`
-        : `تنبيه من امتنان: اقترب وقت ${habit.name} من الانتهاء!`;
-    try {
-      new Notification('تنبيه من امتنان 🌸', {
-        body,
-        tag: `imtinan-warn-${habit.id}`
-      });
-    } catch {
-      // Ignore notification errors
+  const showLocalSwOrBrowserNotification = useCallback(
+    async (title: string, body: string, tag: string) => {
+      if (typeof window === 'undefined' || !('Notification' in window)) return;
+      if (Notification.permission !== 'granted') return;
+
+      try {
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.ready;
+          if (reg && typeof reg.showNotification === 'function') {
+            await reg.showNotification(title, {
+              body,
+              icon: '/assets/icon-192.png',
+              badge: '/assets/icon-192.png',
+              dir: 'rtl',
+              lang: 'ar',
+              tag,
+              data: { url: '/' }
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fall through to Notification constructor
+      }
+
+      try {
+        new Notification(title, {
+          body,
+          icon: '/assets/icon-192.png',
+          tag
+        });
+      } catch {
+        // Ignore on browsers where Notification constructor is restricted (e.g. iOS Safari)
+      }
+    },
+    []
+  );
+
+  const sendWaterTenMinuteReminder = useCallback(
+    (habit: Habit) => {
+      const title = '💧 تذكير بشرب الماء';
+      const body = 'باقي 10 دقائق على انتهاء وقت كوب الماء الحالي!';
+      const tag = `imtinan-water-10m-${habit.targetTimestamp || Date.now()}`;
+
+      // 1. Clear in-app alert (Toast + warning banner + soft sound)
+      setDismissedBannerIds((prev) => prev.filter((id) => id !== habit.id));
+      showToast(`${title} — ${body}`);
+      playSoftChime('warning');
+
+      // 2. Device notification via Web Push (/api/push/send) with ServiceWorkerRegistration.showNotification fallback
+      if (pushSubscribedRef.current && uid) {
+        void fetch('/api/push/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            selfReminder: true,
+            uid,
+            title,
+            body,
+            url: '/',
+            tag
+          })
+        })
+          .then(async (res) => {
+            const data = (await res.json().catch(() => ({}))) as { ok?: boolean; sent?: number };
+            if (!res.ok || !data.ok || !data.sent) {
+              await showLocalSwOrBrowserNotification(title, body, tag);
+            }
+          })
+          .catch(() => {
+            void showLocalSwOrBrowserNotification(title, body, tag);
+          });
+      } else {
+        void showLocalSwOrBrowserNotification(title, body, tag);
+      }
+    },
+    [playSoftChime, showLocalSwOrBrowserNotification, showToast, uid]
+  );
+
+  const clearWaterWarningFlag = useCallback(() => {
+    lastWaterWarnCycleRef.current = null;
+    if (typeof window !== 'undefined' && uid) {
+      try {
+        window.localStorage.removeItem(`imtinan_water_warn_sent_${uid}`);
+      } catch {
+        // Ignore storage errors
+      }
     }
-  }, []);
+  }, [uid]);
+
+  const sendBrowserWarningNotification = useCallback(
+    (habit: Habit) => {
+      const body =
+        habit.type === 'sleep'
+          ? `تنبيه من امتنان: اقترب موعد النوم ${formatTimeString(habit.targetTime || '01:30')}!`
+          : `تنبيه من امتنان: اقترب وقت ${habit.name} من الانتهاء!`;
+      void showLocalSwOrBrowserNotification('تنبيه من امتنان 🌸', body, `imtinan-warn-${habit.id}`);
+    },
+    [showLocalSwOrBrowserNotification]
+  );
 
   // Punishment Roulette Runner
   const startNextPunishmentModal = useCallback(() => {
@@ -689,6 +776,7 @@ export function ImtinanTracker({
         // Water expiry -> restart hourly cycle & apply punishment
         if (habit.type === 'water' && ev.phase === 'expired') {
           mutated = true;
+          clearWaterWarningFlag();
           const restarted = resetWaterCycle(habit, currentNow);
           logToWrite = {
             action: 'habit_expired',
@@ -729,8 +817,44 @@ export function ImtinanTracker({
           return expiredHabit;
         }
 
-        // Warning notification trigger
-        if (ev.phase === 'warning' && !habit.warningNotified) {
+        // Water 10-minute reminder: fire strictly ONCE per cup/cycle when <= 10 minutes remain (and > 0)
+        if (habit.type === 'water' && ev.remainingMs > 0) {
+          const tenMinMs = 10 * 60 * 1000;
+          const withinTenMin =
+            (habit.totalDurationMs > tenMinMs && ev.remainingMs <= tenMinMs) ||
+            ev.phase === 'warning';
+
+          if (withinTenMin && !habit.warningNotified) {
+            const cycleKey = `${habit.cupsToday || 0}_${habit.targetTimestamp || 0}`;
+            let alreadySentForCycle = lastWaterWarnCycleRef.current === cycleKey;
+            if (!alreadySentForCycle && typeof window !== 'undefined' && uid) {
+              try {
+                alreadySentForCycle =
+                  window.localStorage.getItem(`imtinan_water_warn_sent_${uid}`) === cycleKey;
+              } catch {
+                // Ignore storage errors
+              }
+            }
+
+            if (!alreadySentForCycle) {
+              lastWaterWarnCycleRef.current = cycleKey;
+              if (typeof window !== 'undefined' && uid) {
+                try {
+                  window.localStorage.setItem(`imtinan_water_warn_sent_${uid}`, cycleKey);
+                } catch {
+                  // Ignore storage errors
+                }
+              }
+              sendWaterTenMinuteReminder(habit);
+            }
+
+            mutated = true;
+            return { ...habit, warningNotified: true };
+          }
+        }
+
+        // Warning notification trigger (non-water habits)
+        if (habit.type !== 'water' && ev.phase === 'warning' && !habit.warningNotified) {
           mutated = true;
           setDismissedBannerIds((prev) => prev.filter((id) => id !== habit.id));
           sendBrowserWarningNotification(habit);
@@ -762,13 +886,16 @@ export function ImtinanTracker({
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [
+    clearWaterWarningFlag,
     commitState,
     enqueuePunishment,
     launchConfetti,
     notifyLeaderHabitCompleted,
     playSoftChime,
     sendBrowserWarningNotification,
-    showToast
+    sendWaterTenMinuteReminder,
+    showToast,
+    uid
   ]);
 
   // Habit Card Actions
@@ -798,6 +925,7 @@ export function ImtinanTracker({
       };
 
       if (action === 'water-cup') {
+        clearWaterWarningFlag();
         const updated = completeWaterCup(habit, currentNow);
         const goal = updated.dailyGoal || 8;
         replaceHabit(
@@ -990,6 +1118,7 @@ export function ImtinanTracker({
       }
 
       if (action === 'reset') {
+        if (habit.type === 'water') clearWaterWarningFlag();
         const fresh = resetHabitCycle(habit, currentNow);
         replaceHabit(fresh, {
           action: 'habit_reset',
@@ -1028,7 +1157,16 @@ export function ImtinanTracker({
         showToast(`تم حذف قسم "${habit.name}"`);
       }
     },
-    [commitState, enqueuePunishment, launchConfetti, memberName, notifyLeaderHabitCompleted, playSoftChime, showToast]
+    [
+      clearWaterWarningFlag,
+      commitState,
+      enqueuePunishment,
+      launchConfetti,
+      memberName,
+      notifyLeaderHabitCompleted,
+      playSoftChime,
+      showToast
+    ]
   );
 
   // Submit Edit Schedule
@@ -1447,7 +1585,9 @@ export function ImtinanTracker({
                 {warningHabits.length === 1
                   ? warningHabits[0].type === 'sleep'
                     ? `تنبيه من امتنان: اقترب موعد النوم ${formatTimeString(warningHabits[0].targetTime || '01:30')}!`
-                    : `تنبيه من امتنان: اقترب وقت ${warningHabits[0].name} من الانتهاء!`
+                    : warningHabits[0].type === 'water'
+                      ? '💧 تذكير بشرب الماء: باقي 10 دقائق على انتهاء وقت كوب الماء الحالي!'
+                      : `تنبيه من امتنان: اقترب وقت ${warningHabits[0].name} من الانتهاء!`
                   : `تنبيه من امتنان: اقترب وقت ${warningHabits.map((w) => w.name).join(' و ')} من الانتهاء!`}
               </div>
             </div>

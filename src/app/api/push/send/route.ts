@@ -23,16 +23,19 @@ interface SendPushRequestBody {
   pin?: string;
   uid?: string;
   broadcast?: boolean;
+  selfReminder?: boolean;
   title?: string;
   body?: string;
   url?: string;
+  tag?: string;
 }
 
 export async function POST(request: Request) {
   try {
     const reqBody = (await request.json()) as SendPushRequestBody;
+    const isSelfReminder = Boolean(reqBody.selfReminder) && Boolean((reqBody.uid || '').trim()) && !reqBody.broadcast;
 
-    if (!reqBody.pin || !verifyLeaderPin(reqBody.pin)) {
+    if (!isSelfReminder && (!reqBody.pin || !verifyLeaderPin(reqBody.pin))) {
       return NextResponse.json(
         { ok: false, error: 'الرمز السري (PIN) غير صحيح أو مفقود.' },
         { status: 401 }
@@ -82,11 +85,17 @@ export async function POST(request: Request) {
       });
     }
 
-    const title = (reqBody.title || '').trim() || 'تذكير لطيف من امتنان 🌸';
-    const messageBody =
-      (reqBody.body || '').trim() || 'لا تنسي متابعة عاداتكِ اليومية وإنجاز مهامكِ يا جميلة ✨';
-    const targetUrl =
-      typeof reqBody.url === 'string' && reqBody.url.startsWith('/') ? reqBody.url : '/';
+    const title = isSelfReminder
+      ? '💧 تذكير بشرب الماء'
+      : (reqBody.title || '').trim() || 'تذكير لطيف من امتنان 🌸';
+    const messageBody = isSelfReminder
+      ? 'باقي 10 دقائق على انتهاء وقت كوب الماء الحالي!'
+      : (reqBody.body || '').trim() || 'لا تنسي متابعة عاداتكِ اليومية وإنجاز مهامكِ يا جميلة ✨';
+    const targetUrl = isSelfReminder
+      ? '/'
+      : typeof reqBody.url === 'string' && reqBody.url.startsWith('/')
+        ? reqBody.url
+        : '/';
 
     const payload = JSON.stringify({
       title,
@@ -94,7 +103,7 @@ export async function POST(request: Request) {
       url: targetUrl,
       icon: '/assets/icon-192.png',
       badge: '/assets/icon-192.png',
-      tag: `imtinan-${Date.now()}`
+      tag: (reqBody.tag || '').trim() || `imtinan-${Date.now()}`
     });
 
     let sent = 0;
