@@ -827,7 +827,7 @@ export function LeaderDashboard({
                         disabled={kickingUid === item.member.uid}
                         onClick={() => setConfirmKickMember(item.member)}
                       >
-                        🚫 طرد
+                        🚫 طرد / حذف
                       </button>
                       <button
                         type="button"
@@ -935,7 +935,7 @@ export function LeaderDashboard({
                               disabled={kickingUid === item.member.uid}
                               onClick={() => setConfirmKickMember(item.member)}
                             >
-                              🚫 طرد
+                              🚫 طرد / حذف
                             </button>
                             <button
                               type="button"
@@ -1085,7 +1085,10 @@ export function LeaderDashboard({
                     </div>
 
                     <div className="member-activity-box">
-                      <span className="member-activity-text" title={lastActivityText}>
+                      <span
+                        className="member-activity-text min-w-0 break-words"
+                        title={lastActivityText}
+                      >
                         ⚡ {lastActivityText}
                       </span>
                       <span className="member-activity-time">
@@ -1115,7 +1118,7 @@ export function LeaderDashboard({
                       ) : (
                         activePunishments.map((pun) => (
                           <div key={pun.id} className="member-punishment-item">
-                            <div style={{ minWidth: 0 }}>
+                            <div className="min-w-0 break-words" style={{ flex: 1 }}>
                               <div>{pun.text}</div>
                               <div className="punishment-item-source">
                                 السبب: {pun.habitName} • {formatClockTime(pun.createdAt)}
@@ -1184,11 +1187,10 @@ export function LeaderDashboard({
                       )}
                     </div>
 
-                    <div className="member-card-footer" style={{ flexWrap: 'wrap' }}>
+                    <div className="member-card-footer member-card-actions-grid">
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
-                        style={{ flex: '1 1 130px' }}
                         disabled={Boolean(busyMap[`push_${member.uid}`])}
                         onClick={() =>
                           handleSendPush({
@@ -1202,19 +1204,18 @@ export function LeaderDashboard({
                       </button>
                       <button
                         type="button"
-                        className="btn btn-soft btn-sm"
-                        style={{ flex: '1 1 100px' }}
-                        onClick={() => setSelectedLogsMember(member)}
-                      >
-                        📜 السجل
-                      </button>
-                      <button
-                        type="button"
                         className="btn btn-danger-soft btn-sm"
                         disabled={kickingUid === member.uid}
                         onClick={() => setConfirmKickMember(member)}
                       >
-                        🚫 طرد
+                        🚫 طرد / حذف
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-sm"
+                        onClick={() => setSelectedLogsMember(member)}
+                      >
+                        📜 السجل
                       </button>
                     </div>
                   </article>
@@ -1308,7 +1309,11 @@ export function LeaderDashboard({
             </div>
             <div className="modal-body">
               <p className="confirm-warning-text">
-                هل أنت متأكد من طرد وحذف المشترك <strong>&quot;{confirmKickMember.name}&quot;</strong>؟
+                هل أنت متأكد من طرد وحذف المشترك{' '}
+                <strong>
+                  &quot;{confirmKickMember.name}&quot; (#{confirmKickMember.uid.slice(0, 6)})
+                </strong>
+                ؟
                 <br />
                 سيتم حذف سجل المشترك بالكامل من Firestore (<code>users/{confirmKickMember.uid}</code>)
                 مع جميع الأيام والسجلات واشتراكات الإشعارات (<code>pushSubscriptions</code>) نهائياً.

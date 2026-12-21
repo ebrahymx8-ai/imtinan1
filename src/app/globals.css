@@ -2052,18 +2052,21 @@ input {
   border-radius: 0.9rem;
   padding: 0.65rem 0.85rem;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 0.65rem;
   font-size: 0.82rem;
 }
 
 .member-activity-text {
+  flex: 1;
+  min-width: 0;
   font-weight: 700;
   color: var(--accent-plum);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.5;
 }
 
 .member-activity-time {
@@ -2636,4 +2639,24 @@ input {
     font-size: 0.8rem;
     white-space: nowrap;
   }
+}
+
+/* Wrapping helpers & clear card action layout */
+.min-w-0 {
+  min-width: 0;
+}
+
+.break-words {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.member-card-actions-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.member-card-actions-grid .btn {
+  flex: 1 1 auto;
 }
