@@ -181,3 +181,25 @@ export async function subscribeUserToWebPush(params: {
     message: 'تم تفعيل الإشعارات الفورية بنجاح 🔔✨'
   };
 }
+
+/**
+ * Fire-and-forget helper to send a Web Push notification to the Leader's device(s).
+ * Never blocks or throws in member UI even if push delivery fails.
+ */
+export function notifyLeader(eventTitle: string, eventBody: string): void {
+  if (typeof window === 'undefined') return;
+  const title = eventTitle.trim();
+  const body = eventBody.trim();
+  if (!title && !body) return;
+
+  try {
+    void fetch('/api/push/notify-leader', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, body }),
+      keepalive: true
+    }).catch(() => {});
+  } catch {
+    // Never interrupt member interactions
+  }
+}

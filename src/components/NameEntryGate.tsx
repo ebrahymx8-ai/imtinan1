@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { setSavedLastRoute } from './PwaRouteMemory';
+import { notifyLeader } from '@/lib/push-client';
 import {
   generateMemberUuid,
   saveLocalMemberIdentity,
@@ -37,14 +38,7 @@ export function NameEntryGate({
       // Offline / local fallback still works immediately
     } finally {
       // Notify leader device in background when a new member joins
-      fetch('/api/push/notify-leader', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          event: 'new_member',
-          memberName: cleanName
-        })
-      }).catch(() => {});
+      notifyLeader('👤 مشترك جديد في امتنان', `👤 مشترك جديد: ${cleanName} انضم إلى امتنان`);
 
       setSubmitting(false);
       onEnter(identity);

@@ -13,6 +13,7 @@ import {
   getExistingPushSubscription,
   isIosDevice,
   isStandalonePwa,
+  notifyLeader,
   registerImtinanServiceWorker,
   subscribeUserToWebPush
 } from '@/lib/push-client';
@@ -576,12 +577,16 @@ export function ImtinanTracker({
             punishmentText: chosen.text,
             message: `تم تطبيق عقوبة (${nextJob!.habitName}): ${chosen.text}`
           });
+          notifyLeader(
+            '⚠️ عقوبة جديدة — امتنان',
+            `⚠️ ${memberName} أخذ عقوبة: ${chosen.text}`
+          );
         }
       }
     }
 
     spinStep();
-  }, [commitState, playSoftChime]);
+  }, [commitState, memberName, playSoftChime]);
 
   const enqueuePunishment = useCallback(
     (habit: Habit, reasonText: string) => {
@@ -611,16 +616,11 @@ export function ImtinanTracker({
 
   const notifyLeaderHabitCompleted = useCallback(
     (habitName: string, details?: string) => {
-      fetch('/api/push/notify-leader', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          event: 'habit_completed',
-          memberName,
-          habitName,
-          details
-        })
-      }).catch(() => {});
+      const suffix = details ? ` (${details})` : '';
+      notifyLeader(
+        '✅ إنجاز مهمة — امتنان',
+        `✅ ${memberName} أنجز ${habitName}${suffix}`
+      );
     },
     [memberName]
   );
@@ -854,6 +854,7 @@ export function ImtinanTracker({
           message: `بدأت جلسة مذاكرة لمدة ${formatDurationLabel(habit.durationHours, habit.durationMinutes)} 📚`
         });
         showToast('بدأت جلسة المذاكرة! بالتوفيق والتركيز 📚✨');
+        notifyLeader('📚 جلسة مذاكرة — امتنان', `📚 ${memberName} بدأ جلسة مذاكرة`);
         return;
       }
 
@@ -912,6 +913,7 @@ export function ImtinanTracker({
         });
         playSoftChime('celebrate');
         showToast(`تصبحين على خير 🌙 تم بدء عداد الـ ${habit.minSleepHours || 8} ساعات نوم`);
+        notifyLeader('😴 تحديث النوم — امتنان', `😴 ${memberName} بدأ النوم`);
         return;
       }
 
@@ -1013,7 +1015,7 @@ export function ImtinanTracker({
         showToast(`تم حذف قسم "${habit.name}"`);
       }
     },
-    [commitState, enqueuePunishment, launchConfetti, notifyLeaderHabitCompleted, playSoftChime, showToast]
+    [commitState, enqueuePunishment, launchConfetti, memberName, notifyLeaderHabitCompleted, playSoftChime, showToast]
   );
 
   // Submit Edit Schedule
@@ -1991,6 +1993,10 @@ export function ImtinanTracker({
                               punishmentText: item.text,
                               message: `أكملت العقوبة: ${item.text} ✓`
                             });
+                            notifyLeader(
+                              '🎉 تنفيذ عقوبة — امتنان',
+                              `🎉 ${memberName} نفّذ العقوبة: ${item.text}`
+                            );
                             showToast('تم إكمال العقوبة وإزالتها من القائمة ✨');
                           }}
                         >
