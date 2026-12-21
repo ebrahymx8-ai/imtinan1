@@ -29,6 +29,7 @@ import {
 export interface LocalMemberIdentity {
   uid: string;
   name: string;
+  accessCode?: string | null;
   createdAtMs: number;
 }
 
@@ -49,6 +50,7 @@ export interface TodaySummarySnapshot {
 export interface UserProfileDoc {
   uid: string;
   name: string;
+  accessCode?: string | null;
   points: number;
   createdAtMs: number;
   updatedAtMs: number;
@@ -98,6 +100,7 @@ export function loadLocalMemberIdentity(): LocalMemberIdentity | null {
     return {
       uid: parsed.uid.trim(),
       name: (parsed.name || 'مشتركة امتنان').trim(),
+      accessCode: typeof parsed.accessCode === 'string' ? parsed.accessCode.trim() : null,
       createdAtMs: typeof parsed.createdAtMs === 'number' ? parsed.createdAtMs : Date.now()
     };
   } catch {
@@ -151,6 +154,7 @@ export async function upsertDirectMemberProfile(
     return {
       uid: identity.uid,
       name: cleanName,
+      accessCode: identity.accessCode ?? null,
       points: 0,
       createdAtMs: identity.createdAtMs || now,
       updatedAtMs: now
@@ -164,6 +168,7 @@ export async function upsertDirectMemberProfile(
   const profilePayload: UserProfileDoc = {
     uid: identity.uid,
     name: cleanName,
+    accessCode: identity.accessCode || existingData?.accessCode || null,
     points: typeof existingData?.points === 'number' ? existingData.points : 0,
     createdAtMs: existingData?.createdAtMs || identity.createdAtMs || now,
     updatedAtMs: now
@@ -317,6 +322,7 @@ export function subscribeAllMembers(
           return {
             uid: d.id,
             name: data.name || 'مشتركة امتنان',
+            accessCode: typeof data.accessCode === 'string' ? data.accessCode : null,
             points:
               typeof data.todaySummary?.points === 'number'
                 ? data.todaySummary.points

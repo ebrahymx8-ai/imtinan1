@@ -6,15 +6,20 @@ import { setSavedLastRoute } from './PwaRouteMemory';
 import { notifyLeader } from '@/lib/push-client';
 import {
   saveLocalMemberIdentity,
+  upsertDirectMemberProfile,
   type LocalMemberIdentity
 } from '@/lib/firestore-sync';
 import {
   evaluateOrRequestMemberAccess,
   getMemberAccess,
+  signInWithAccessCode,
   submitRejoinRequest,
   subscribeMemberAccess,
+  withTimeout,
   type MemberAccessDoc
 } from '@/lib/member-access';
+
+type EntryTab = 'name' | 'code';
 
 export function NameEntryGate({
   initialAccess = null,
@@ -23,12 +28,14 @@ export function NameEntryGate({
   initialAccess?: MemberAccessDoc | null;
   onEnter: (identity: LocalMemberIdentity) => void;
 }) {
+  const [entryTab, setEntryTab] = useState<EntryTab>('name');
   const [name, setName] = useState(initialAccess?.name || '');
+  const [codeInput, setCodeInput] = useState('');
   const [accessState, setAccessState] = useState<MemberAccessDoc | null>(initialAccess);
-  const [submitting, setSubmitting] = useState(false);
-  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [isChecking, setIsChecking] = useState(false);
   const [rejoinSubmitting, setRejoinSubmitting] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialAccess) {
@@ -37,38 +44,55 @@ export function NameEntryGate({
     }
   }, [initialAccess]);
 
-  // Real-time listener while waiting in pending or kicked screen:
-  // As soon as the Leader approves, automatically enter the tracker!
+  // Live onSnapshot listener while on Pending or Kicked screen:
+  // Immediately enters upon approval (and ensures users/{uid} exists), or shows Kicked screen on kick.
   useEffect(() => {
     if (!accessState || accessState.status === 'approved') return;
 
-    const unsub = subscribeMemberAccess(accessState.normalizedName, (liveDoc) => {
-      if (!liveDoc) return;
-      setAccessState(liveDoc);
-      if (liveDoc.status === 'approved') {
-        const identity: LocalMemberIdentity = {
-          uid: liveDoc.uid,
-          name: liveDoc.name,
-          createdAtMs: liveDoc.requestedAtMs || Date.now()
-        };
-        saveLocalMemberIdentity(identity);
-        onEnter(identity);
-      }
-    });
+    let active = true;
+    const unsub = subscribeMemberAccess(
+      accessState.normalizedName,
+      (liveDoc) => {
+        if (!active || !liveDoc) return;
+        setAccessState(liveDoc);
 
-    return () => unsub();
+        if (liveDoc.status === 'approved') {
+          const identity: LocalMemberIdentity = {
+            uid: liveDoc.uid,
+            name: liveDoc.name,
+            accessCode: liveDoc.accessCode || null,
+            createdAtMs: liveDoc.requestedAtMs || Date.now()
+          };
+          saveLocalMemberIdentity(identity);
+          void withTimeout(upsertDirectMemberProfile(identity), 6000).catch(() => {});
+          onEnter(identity);
+        }
+      },
+      (err) => {
+        if (!active) return;
+        setErrorMessage(
+          `تعذّر الاتصال المباشر بـ Firestore: ${err.message || 'يرجى الضغط على تحديث الحالة'}`
+        );
+      }
+    );
+
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [accessState, onEnter]);
 
-  async function handleSubmit(e: React.FormEvent) {
+  async function handleNameSubmit(e: React.FormEvent) {
     e.preventDefault();
     const cleanName = name.trim();
     if (!cleanName) {
-      setStatusMessage('يرجى كتابة اسمكِ أولاً.');
+      setErrorMessage('يرجى كتابة اسمكِ أولاً.');
       return;
     }
 
-    setSubmitting(true);
-    setStatusMessage(null);
+    setIsChecking(true);
+    setErrorMessage(null);
+    setInfoMessage(null);
 
     try {
       const { access, createdNewRequest } = await evaluateOrRequestMemberAccess(cleanName);
@@ -77,6 +101,7 @@ export function NameEntryGate({
         const identity: LocalMemberIdentity = {
           uid: access.uid,
           name: access.name,
+          accessCode: access.accessCode || null,
           createdAtMs: access.requestedAtMs || Date.now()
         };
         saveLocalMemberIdentity(identity);
@@ -94,21 +119,67 @@ export function NameEntryGate({
       setAccessState(access);
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'تعذّر التحقق من حالة الحساب، يرجى المحاولة مرة أخرى.';
-      setStatusMessage(msg);
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذّر الاتصال بـ Firestore — يرجى المحاولة مرة أخرى.';
+      setErrorMessage(msg);
     } finally {
-      setSubmitting(false);
+      setIsChecking(false);
+    }
+  }
+
+  async function handleCodeSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanCode = codeInput.replace(/\D/g, '').slice(0, 4);
+    if (cleanCode.length !== 4) {
+      setErrorMessage('يرجى إدخال رمز الدخول المكوّن من 4 أرقام.');
+      return;
+    }
+
+    setIsChecking(true);
+    setErrorMessage(null);
+    setInfoMessage(null);
+
+    try {
+      const result = await signInWithAccessCode(cleanCode);
+      if (!result.ok) {
+        if (result.reason === 'kicked' && result.access) {
+          setAccessState(result.access);
+          return;
+        }
+        setErrorMessage(result.message);
+        return;
+      }
+
+      const identity: LocalMemberIdentity = {
+        uid: result.access.uid,
+        name: result.access.name,
+        accessCode: result.access.accessCode || cleanCode,
+        createdAtMs: result.access.requestedAtMs || Date.now()
+      };
+      saveLocalMemberIdentity(identity);
+      onEnter(identity);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذّر التحقق من رمز الدخول — تأكدي من الاتصال بالإنترنت وحاولي مجدداً.';
+      setErrorMessage(msg);
+    } finally {
+      setIsChecking(false);
     }
   }
 
   async function handleRefreshStatus() {
-    if (!accessState || checkingStatus) return;
-    setCheckingStatus(true);
-    setStatusMessage(null);
+    if (!accessState || isChecking) return;
+    setIsChecking(true);
+    setErrorMessage(null);
+    setInfoMessage(null);
+
     try {
       const latest = await getMemberAccess(accessState.normalizedName);
       if (!latest) {
-        setStatusMessage('لم يتم العثور على الطلب، يمكنكِ إعادة المحاولة.');
+        setErrorMessage('لم يتم العثور على الطلب في قاعدة البيانات — يمكنكِ إعادة إرساله.');
         return;
       }
       setAccessState(latest);
@@ -116,26 +187,34 @@ export function NameEntryGate({
         const identity: LocalMemberIdentity = {
           uid: latest.uid,
           name: latest.name,
+          accessCode: latest.accessCode || null,
           createdAtMs: latest.requestedAtMs || Date.now()
         };
         saveLocalMemberIdentity(identity);
+        await withTimeout(upsertDirectMemberProfile(identity), 6000).catch(() => {});
         onEnter(identity);
       } else if (latest.status === 'pending') {
-        setStatusMessage('لا يزال طلبكِ بانتظار موافقة الليدر ⏳');
+        setInfoMessage('لا يزال طلبكِ بانتظار موافقة الليدر ⏳');
       } else if (latest.status === 'kicked') {
-        setStatusMessage('حالة الحساب: مستبعد — يمكنكِ إرسال طلب إعادة الانضمام.');
+        setInfoMessage('حالة الحساب: مستبعد — يمكنكِ إرسال طلب إعادة الانضمام.');
       }
-    } catch {
-      setStatusMessage('تعذّر تحديث الحالة الآن، حاولي مجدداً.');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذّر تحديث الحالة من Firestore — حاولي مرة أخرى.';
+      setErrorMessage(msg);
     } finally {
-      setCheckingStatus(false);
+      setIsChecking(false);
     }
   }
 
   async function handleRequestRejoin() {
     if (!accessState || rejoinSubmitting) return;
     setRejoinSubmitting(true);
-    setStatusMessage(null);
+    setErrorMessage(null);
+    setInfoMessage(null);
+
     try {
       const updated = await submitRejoinRequest({
         name: accessState.name,
@@ -146,18 +225,22 @@ export function NameEntryGate({
         '🔄 طلب إعادة انضمام',
         `🔄 ${updated.name} يطلب إعادة الانضمام إلى امتنان (بانتظار موافقتك)`
       );
-      setStatusMessage('تم إرسال طلب إعادة الانضمام إلى الليدر بنجاح 💌');
-    } catch {
-      setStatusMessage('تعذّر إرسال طلب إعادة الانضمام، يرجى المحاولة مرة أخرى.');
+      setInfoMessage('تم إرسال طلب إعادة الانضمام إلى الليدر بنجاح 💌');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذّر إرسال طلب إعادة الانضمام — يرجى المحاولة مرة أخرى.';
+      setErrorMessage(msg);
     } finally {
       setRejoinSubmitting(false);
     }
   }
 
-  function handleUseDifferentName() {
+  function handleBackToEntry() {
     setAccessState(null);
-    setName('');
-    setStatusMessage(null);
+    setErrorMessage(null);
+    setInfoMessage(null);
   }
 
   // Pending Approval Waiting Screen
@@ -189,23 +272,28 @@ export function NameEntryGate({
             </p>
           </div>
 
-          {statusMessage && <div className="leader-push-feedback">{statusMessage}</div>}
+          {errorMessage && (
+            <div className="auth-error-box" role="alert">
+              ⚠️ {errorMessage}
+            </div>
+          )}
+          {infoMessage && <div className="leader-push-feedback">{infoMessage}</div>}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
             <button
               type="button"
               className="btn btn-primary btn-full auth-submit-btn"
-              disabled={checkingStatus}
+              disabled={isChecking}
               onClick={handleRefreshStatus}
             >
-              {checkingStatus ? 'جاري التحقق...' : '🔄 تحديث الحالة'}
+              {isChecking ? 'جاري التحقق...' : '🔄 تحديث الحالة'}
             </button>
             <button
               type="button"
               className="btn btn-soft btn-full"
-              onClick={handleUseDifferentName}
+              onClick={handleBackToEntry}
             >
-              العودة وتغيير الاسم
+              العودة أو الدخول برمز 4 أرقام
             </button>
           </div>
 
@@ -247,12 +335,17 @@ export function NameEntryGate({
             </div>
             <h2>تم استبعادك — يتطلب موافقة الليدر</h2>
             <p>
-              تم استبعاد الحساب <strong>&quot;{accessState.name}&quot;</strong> من لوحة الليدر ولا
-              يمكن الدخول تلقائياً. يمكنكِ إرسال طلب إعادة انضمام للمراجعة.
+              تم استبعاد الحساب <strong>&quot;{accessState.name}&quot;</strong> وتعطيل رمز الدخول
+              السابق. يمكنكِ إرسال طلب إعادة انضمام للمراجعة.
             </p>
           </div>
 
-          {statusMessage && <div className="leader-push-feedback">{statusMessage}</div>}
+          {errorMessage && (
+            <div className="auth-error-box" role="alert">
+              ⚠️ {errorMessage}
+            </div>
+          )}
+          {infoMessage && <div className="leader-push-feedback">{infoMessage}</div>}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
             <button
@@ -266,7 +359,7 @@ export function NameEntryGate({
             <button
               type="button"
               className="btn btn-soft btn-full"
-              onClick={handleUseDifferentName}
+              onClick={handleBackToEntry}
             >
               العودة لشاشة الدخول
             </button>
@@ -286,7 +379,7 @@ export function NameEntryGate({
     );
   }
 
-  // Default Name Entry Form
+  // Default Entry Card: Name Join OR 4-Digit Access Code Login
   return (
     <div className="auth-shell">
       <div className="auth-card">
@@ -300,46 +393,113 @@ export function NameEntryGate({
               <span className="sparkle-pill">يومكِ المشرق ✨</span>
             </div>
             <p className="today-date">
-              اكتبي اسمكِ للانضمام أو الدخول إلى صفحتكِ اليومية بعد موافقة الليدر
+              ادخلي برمزكِ المكوّن من 4 أرقام أو سجّلي اسمكِ لطلب الانضمام
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="auth-form">
-          <div className="form-group">
-            <label htmlFor="memberNameInput" className="form-label">
-              اسمكِ الجميل
-            </label>
-            <input
-              id="memberNameInput"
-              type="text"
-              className="form-input"
-              placeholder="مثال: امتنان، سارة، نورة..."
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={40}
-              required
-              autoFocus
-            />
-          </div>
-
-          {statusMessage && (
-            <div className="auth-error-box" role="alert">
-              ⚠️ {statusMessage}
-            </div>
-          )}
-
+        <div className="mode-tabs" role="tablist">
           <button
-            type="submit"
-            className="btn btn-primary btn-full auth-submit-btn"
-            disabled={submitting}
+            type="button"
+            className={`mode-tab ${entryTab === 'name' ? 'active' : ''}`}
+            onClick={() => {
+              setEntryTab('name');
+              setErrorMessage(null);
+            }}
           >
-            {submitting ? 'جاري التحقق...' : 'دخول 🌸'}
+            الدخول بالاسم 🌸
           </button>
-        </form>
+          <button
+            type="button"
+            className={`mode-tab ${entryTab === 'code' ? 'active' : ''}`}
+            onClick={() => {
+              setEntryTab('code');
+              setErrorMessage(null);
+            }}
+          >
+            لدي رمز دخول 🔑
+          </button>
+        </div>
+
+        {entryTab === 'name' ? (
+          <form onSubmit={handleNameSubmit} className="auth-form">
+            <div className="form-group">
+              <label htmlFor="memberNameInput" className="form-label">
+                اسمكِ الجميل
+              </label>
+              <input
+                id="memberNameInput"
+                type="text"
+                className="form-input"
+                placeholder="مثال: امتنان، سارة، نورة..."
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={40}
+                required
+                autoFocus
+              />
+            </div>
+
+            {errorMessage && (
+              <div className="auth-error-box" role="alert">
+                ⚠️ {errorMessage}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="btn btn-primary btn-full auth-submit-btn"
+              disabled={isChecking}
+            >
+              {isChecking ? 'جاري التحقق...' : 'دخول 🌸'}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleCodeSubmit} className="auth-form">
+            <div className="form-group">
+              <label htmlFor="memberAccessCodeInput" className="form-label">
+                رمز الدخول الشخصي (4 أرقام فقط)
+              </label>
+              <input
+                id="memberAccessCodeInput"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]{4}"
+                maxLength={4}
+                className="form-input num-input"
+                placeholder="0000"
+                value={codeInput}
+                onChange={(e) => {
+                  const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 4);
+                  setCodeInput(digitsOnly);
+                  if (errorMessage) setErrorMessage(null);
+                }}
+                required
+                autoFocus
+                autoComplete="one-time-code"
+              />
+            </div>
+
+            {errorMessage && (
+              <div className="auth-error-box" role="alert">
+                ⚠️ {errorMessage}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="btn btn-primary btn-full auth-submit-btn"
+              disabled={isChecking || codeInput.length !== 4}
+            >
+              {isChecking ? 'جاري التحقق...' : 'استعادة حسابي بالرمز 🔑'}
+            </button>
+          </form>
+        )}
 
         <p className="auth-hint">
-          بدون إيميل أو كلمة مرور — في حال كنتِ مشتركة جديدة سيصل طلبكِ إلى الليدر للموافقة الفورية.
+          {entryTab === 'code'
+            ? 'أدخلي الرمز المكوّن من 4 أرقام للعودة مباشرة إلى نفس حسابكِ ونقاطكِ ومهامكِ.'
+            : 'بدون إيميل أو كلمة مرور — في حال كنتِ مشتركة جديدة سيصل طلبكِ إلى الليدر للموافقة وإصدار رمز دخول لكِ.'}
         </p>
 
         <div style={{ textAlign: 'center', paddingTop: '0.25rem' }}>

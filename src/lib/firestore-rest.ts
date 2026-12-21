@@ -268,6 +268,7 @@ export async function markMemberAccessKickedInFirestore(params: {
       name: { stringValue: cleanName },
       status: { stringValue: 'kicked' },
       uid: { stringValue: params.uid },
+      accessCode: { nullValue: null },
       rejoinRequested: { booleanValue: false },
       requestedAtMs: { integerValue: String(now) },
       updatedAtMs: { integerValue: String(now) }

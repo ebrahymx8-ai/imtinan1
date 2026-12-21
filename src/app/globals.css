@@ -2769,3 +2769,94 @@ input {
   align-items: center;
   gap: 0.45rem;
 }
+
+/* 4-Digit Personal Access Code UI */
+.access-code-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.16rem 0.6rem;
+  border-radius: var(--radius-pill);
+  background: #FFF9FB;
+  border: 1.5px solid var(--border-pink);
+  color: var(--accent-plum);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.access-code-pill strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88rem;
+  letter-spacing: 0.12em;
+  color: var(--accent-rose);
+}
+
+.code-copy-mini-btn {
+  border: none;
+  background: var(--bg-soft-pink);
+  color: var(--accent-plum);
+  border-radius: var(--radius-pill);
+  padding: 0.1rem 0.5rem;
+  font-size: 0.7rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.code-copy-mini-btn:hover {
+  background: var(--accent-rose);
+  color: #FFFFFF;
+}
+
+.access-code-drawer-card {
+  background: linear-gradient(135deg, #FFF5F8 0%, #FCE7F3 100%);
+  border: 1.5px solid var(--border-pink);
+  border-radius: 1rem;
+  padding: 0.9rem 1rem;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.access-code-digits {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.85rem;
+  font-weight: 800;
+  letter-spacing: 0.25em;
+  color: var(--accent-rose);
+}
+
+.leader-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.8rem;
+  border-radius: 0.9rem;
+  background: var(--surface-pearl);
+  border: 1px dashed var(--border-pink);
+}
+
+.leader-code-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.leader-code-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.05rem;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  color: var(--accent-rose);
+}
+
+.leader-code-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}

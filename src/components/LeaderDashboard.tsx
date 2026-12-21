@@ -39,7 +39,9 @@ import {
 } from '@/lib/firestore-sync';
 import {
   leaderApproveMemberAccess,
+  leaderRegenerateAccessCode,
   leaderSetMemberKicked,
+  normalizeMemberName,
   subscribeAllMemberAccess,
   type MemberAccessDoc
 } from '@/lib/member-access';
@@ -248,11 +250,15 @@ export function LeaderDashboard({
     return () => unsub();
   }, [selectedLogsMember, firebaseReady]);
 
-  // Enrich each member with live evaluated habits, points, duplicate-name flag & alerts
+  // Enrich each member with live evaluated habits, points, accessCode, duplicate-name flag & alerts
   const enrichedMembers = useMemo(() => {
     const nameCounts = new Map<string, number>();
+    const accessByNorm = new Map<string, MemberAccessDoc>();
+    accessDocs.forEach((docItem) => {
+      accessByNorm.set(docItem.normalizedName, docItem);
+    });
     members.forEach((m) => {
-      const normalized = (m.name || '').trim().toLowerCase();
+      const normalized = normalizeMemberName(m.name);
       nameCounts.set(normalized, (nameCounts.get(normalized) || 0) + 1);
     });
 
@@ -289,13 +295,16 @@ export function LeaderDashboard({
         .filter((h) => h.completed)
         .map((h) => h.habit.name);
 
-      const normalizedName = (member.name || '').trim().toLowerCase();
+      const normalizedName = normalizeMemberName(member.name);
       const isDuplicateName = (nameCounts.get(normalizedName) || 0) > 1;
       const shortUid = member.uid.slice(0, 6);
+      const accessDoc = accessByNorm.get(normalizedName);
+      const accessCode = member.accessCode || accessDoc?.accessCode || null;
 
       return {
         member,
         shortUid,
+        accessCode,
         isDuplicateName,
         habits: evaluatedHabits,
         completedHabitNames,
@@ -309,7 +318,7 @@ export function LeaderDashboard({
         lastActivityAt: summary?.lastActivityAt || member.updatedAtMs
       };
     });
-  }, [members, now]);
+  }, [members, accessDocs, now]);
 
   // KPIs
   const kpis = useMemo(() => {
@@ -343,10 +352,37 @@ export function LeaderDashboard({
     const busyKey = `access_approve_${item.normalizedName}`;
     setBusyMap((prev) => ({ ...prev, [busyKey]: true }));
     try {
-      await leaderApproveMemberAccess(item);
-      pushToast(`تمت الموافقة على انضمام "${item.name}" وتفعيل حسابها بنجاح ✓🌸`);
+      const approved = await leaderApproveMemberAccess(item);
+      pushToast(
+        `تمت الموافقة على "${item.name}" وتوليد رمز الدخول: ${approved.accessCode} 🔑✓`
+      );
     } catch {
       pushToast('تعذّرت الموافقة على الطلب، يرجى المحاولة مرة أخرى.');
+    } finally {
+      setBusyMap((prev) => ({ ...prev, [busyKey]: false }));
+    }
+  };
+
+  const handleCopyMemberCode = async (memberName: string, code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      pushToast(`تم نسخ رمز دخول "${memberName}": ${code} 📋🔑`);
+    } catch {
+      pushToast(`رمز دخول "${memberName}" هو: ${code} 🔑`);
+    }
+  };
+
+  const handleRegenerateCode = async (member: UserProfileDoc) => {
+    const busyKey = `regen_code_${member.uid}`;
+    setBusyMap((prev) => ({ ...prev, [busyKey]: true }));
+    try {
+      const res = await leaderRegenerateAccessCode({
+        uid: member.uid,
+        name: member.name
+      });
+      pushToast(`تم تحديث رمز دخول "${member.name}" إلى: ${res.accessCode} 🔑✨`);
+    } catch {
+      pushToast('تعذّر تغيير رمز الدخول، يرجى المحاولة مرة أخرى.');
     } finally {
       setBusyMap((prev) => ({ ...prev, [busyKey]: false }));
     }
@@ -1122,6 +1158,7 @@ export function LeaderDashboard({
                 const {
                   member,
                   shortUid,
+                  accessCode,
                   isDuplicateName,
                   habits,
                   progress,
@@ -1162,6 +1199,39 @@ export function LeaderDashboard({
                       >
                         {progress.percentage}% ({progress.completed}/{progress.total})
                       </span>
+                    </div>
+
+                    {/* 4-Digit Personal Access Code Strip */}
+                    <div className="leader-code-row">
+                      <div className="leader-code-info">
+                        <span>🔑 رمز الدخول:</span>
+                        <strong className="leader-code-value" dir="ltr">
+                          {accessCode || '----'}
+                        </strong>
+                      </div>
+                      <div className="leader-code-actions">
+                        {accessCode && (
+                          <button
+                            type="button"
+                            className="btn btn-soft btn-sm"
+                            onClick={() => handleCopyMemberCode(member.name, accessCode)}
+                          >
+                            📋 نسخ الرمز
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-soft btn-sm"
+                          disabled={Boolean(busyMap[`regen_code_${member.uid}`])}
+                          onClick={() => handleRegenerateCode(member)}
+                        >
+                          {busyMap[`regen_code_${member.uid}`]
+                            ? '...'
+                            : accessCode
+                              ? '🔄 تغيير الرمز'
+                              : '✨ توليد رمز'}
+                        </button>
+                      </div>
                     </div>
 
                     <div className="progress-track" style={{ height: '10px' }}>

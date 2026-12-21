@@ -15,6 +15,7 @@ import {
   checkUserDocumentExists,
   ensureLegacyMemberApproved,
   getMemberAccess,
+  leaderRegenerateAccessCode,
   normalizeMemberName,
   subscribeMemberAccess,
   type MemberAccessDoc
@@ -50,24 +51,28 @@ export default function HomePage() {
         if (cancelled) return;
 
         if (access) {
-          if (access.status === 'kicked') {
+          if (access.status === 'kicked' || access.status === 'pending') {
             clearLocalMemberIdentity();
             setMember(null);
             setBlockedAccess(access);
             setHydrated(true);
             return;
           }
-          if (access.status === 'pending') {
-            clearLocalMemberIdentity();
-            setMember(null);
-            setBlockedAccess(access);
-            setHydrated(true);
-            return;
+
+          // Approved! Ensure she has a 4-digit accessCode
+          let resolvedCode = access.accessCode;
+          if (!resolvedCode) {
+            const generated = await leaderRegenerateAccessCode({
+              uid: access.uid || localIdentity.uid,
+              name: access.name || localIdentity.name
+            });
+            resolvedCode = generated.accessCode;
           }
-          // Approved! Sync uid if needed
+
           const syncedIdentity: LocalMemberIdentity = {
             uid: access.uid || localIdentity.uid,
             name: access.name || localIdentity.name,
+            accessCode: resolvedCode,
             createdAtMs: access.requestedAtMs || localIdentity.createdAtMs
           };
           saveLocalMemberIdentity(syncedIdentity);
@@ -82,17 +87,21 @@ export default function HomePage() {
         if (cancelled) return;
 
         if (userExists) {
-          await ensureLegacyMemberApproved(localIdentity);
-          setMember(localIdentity);
+          const approvedDoc = await ensureLegacyMemberApproved(localIdentity);
+          const upgraded: LocalMemberIdentity = {
+            ...localIdentity,
+            accessCode: approvedDoc.accessCode
+          };
+          saveLocalMemberIdentity(upgraded);
+          setMember(upgraded);
           setBlockedAccess(null);
         } else {
-          // User was deleted/kicked previously — require approval before entering
           clearLocalMemberIdentity();
           setMember(null);
           setBlockedAccess(null);
         }
       } catch {
-        // On transient network error, allow local offline session; live listener will re-check on reconnect
+        // On transient network timeout, keep local session active; live listener will enforce kick/code on reconnect
         if (!cancelled) {
           setMember(localIdentity);
         }
@@ -109,8 +118,7 @@ export default function HomePage() {
     };
   }, [router]);
 
-  // Real-time access guard while the member is active inside ImtinanTracker:
-  // If Leader kicks her in Firestore, eject her IMMEDIATELY so localStorage cannot bypass the kick.
+  // Real-time access guard + live accessCode sync while member is inside ImtinanTracker
   useEffect(() => {
     if (!member) return;
     const normalized = normalizeMemberName(member.name);
@@ -120,6 +128,15 @@ export default function HomePage() {
         clearLocalMemberIdentity();
         setMember(null);
         setBlockedAccess(liveAccess);
+        return;
+      }
+      if (liveAccess.accessCode && liveAccess.accessCode !== member.accessCode) {
+        const updated: LocalMemberIdentity = {
+          ...member,
+          accessCode: liveAccess.accessCode
+        };
+        saveLocalMemberIdentity(updated);
+        setMember(updated);
       }
     });
     return () => unsub();

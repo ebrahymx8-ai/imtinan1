@@ -175,6 +175,17 @@ export function ImtinanTracker({
     }, 3600);
   }, []);
 
+  const handleCopyAccessCode = useCallback(async () => {
+    const code = member.accessCode;
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      showToast(`تم نسخ رمز الدخول (${code}) — احتفظي به للعودة لحسابكِ 🔑✨`);
+    } catch {
+      showToast(`رمز الدخول الخاص بكِ هو: ${code} 🔑`);
+    }
+  }, [member.accessCode, showToast]);
+
   const playSoftChime = useCallback((type: 'warning' | 'celebrate' | 'punish' | 'test') => {
     if (!stateRef.current.settings.soundEnabled && type !== 'test') return;
     if (typeof window === 'undefined') return;
@@ -1217,6 +1228,22 @@ export function ImtinanTracker({
               )}
 
               <span className="role-badge is-leader">⭐ {state.points || 0} نقطة</span>
+              {member.accessCode && (
+                <span
+                  className="access-code-pill"
+                  title="احتفظي بالرمز للعودة لحسابك لو خرجتِ بالخطأ"
+                >
+                  <span>🔑 رمزك:</span>
+                  <strong dir="ltr">{member.accessCode}</strong>
+                  <button
+                    type="button"
+                    className="code-copy-mini-btn"
+                    onClick={handleCopyAccessCode}
+                  >
+                    نسخ
+                  </button>
+                </span>
+              )}
               <span
                 className={`sync-pill ${syncStatus === 'error' ? 'offline' : syncStatus}`}
                 title={
@@ -1968,6 +1995,29 @@ export function ImtinanTracker({
             </div>
 
             <div className="drawer-body">
+              {member.accessCode && (
+                <section className="drawer-section">
+                  <div className="drawer-section-head">
+                    <h3>🔑 رمز الدخول الشخصي</h3>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={handleCopyAccessCode}
+                    >
+                      📋 نسخ الرمز
+                    </button>
+                  </div>
+                  <div className="access-code-drawer-card">
+                    <div className="access-code-digits" dir="ltr">
+                      {member.accessCode}
+                    </div>
+                    <p className="drawer-hint">
+                      احتفظي بالرمز للعودة لحسابك لو خرجتِ بالخطأ
+                    </p>
+                  </div>
+                </section>
+              )}
+
               <section className="drawer-section">
                 <div className="drawer-section-head">
                   <h3>العقوبات النشطة</h3>
