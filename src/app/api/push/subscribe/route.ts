@@ -6,6 +6,7 @@ import {
 } from '@/lib/firestore-rest';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 interface SubscribeRequestBody {
   uid?: string;

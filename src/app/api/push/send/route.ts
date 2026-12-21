@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import * as webpush from 'web-push';
 import { verifyLeaderPin } from '@/lib/firebase';
 import {
   deletePushSubscription,
@@ -9,6 +8,7 @@ import {
 } from '@/lib/firestore-rest';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 function cleanEnv(value?: string): string {
   if (!value) return '';
@@ -54,7 +54,8 @@ export async function POST(request: Request) {
       );
     }
 
-    webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
+    const { setVapidDetails, sendNotification } = await import('web-push');
+    setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
 
     const targetUid = (reqBody.uid || '').trim();
     const isBroadcast = Boolean(reqBody.broadcast) || !targetUid;
@@ -104,7 +105,7 @@ export async function POST(request: Request) {
     await Promise.all(
       subscriptions.map(async (sub) => {
         try {
-          await webpush.sendNotification(
+          await sendNotification(
             {
               endpoint: sub.endpoint,
               expirationTime: sub.expirationTime,
