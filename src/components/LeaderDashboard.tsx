@@ -234,8 +234,14 @@ export function LeaderDashboard({
     return () => unsub();
   }, [selectedLogsMember, firebaseReady]);
 
-  // Enrich each member with live evaluated habits, points & alerts
+  // Enrich each member with live evaluated habits, points, duplicate-name flag & alerts
   const enrichedMembers = useMemo(() => {
+    const nameCounts = new Map<string, number>();
+    members.forEach((m) => {
+      const normalized = (m.name || '').trim().toLowerCase();
+      nameCounts.set(normalized, (nameCounts.get(normalized) || 0) + 1);
+    });
+
     return members.map((member) => {
       const summary = member.todaySummary;
       const habits: Habit[] =
@@ -269,8 +275,14 @@ export function LeaderDashboard({
         .filter((h) => h.completed)
         .map((h) => h.habit.name);
 
+      const normalizedName = (member.name || '').trim().toLowerCase();
+      const isDuplicateName = (nameCounts.get(normalizedName) || 0) > 1;
+      const shortUid = member.uid.slice(0, 6);
+
       return {
         member,
+        shortUid,
+        isDuplicateName,
         habits: evaluatedHabits,
         completedHabitNames,
         progress,
@@ -726,17 +738,115 @@ export function LeaderDashboard({
           </div>
         ) : (
           <>
-            {/* Live Members Summary Table */}
+            {/* Live Members Summary: Desktop Table + Mobile Stacked Cards */}
             <section className="leader-table-card" aria-label="جدول المشتركين">
               <div className="leader-table-head">
                 <h2>📋 جدول جميع المشتركين ({filteredMembers.length})</h2>
                 <span className="mini-pill">تحديث مباشر</span>
               </div>
+
+              {/* Mobile View (< 768px): Full-width vertical cards with zero clipping */}
+              <div className="leader-mobile-list">
+                {filteredMembers.map((item) => (
+                  <div
+                    key={item.member.uid}
+                    className={`leader-mobile-item ${item.expiredCount > 0 ? 'is-alert' : ''}`}
+                  >
+                    <div className="leader-mobile-top">
+                      <div className="table-member-cell" style={{ minWidth: 0 }}>
+                        <span className="user-avatar-badge table-avatar" aria-hidden="true">
+                          {(item.member.name || 'م').slice(0, 1)}
+                        </span>
+                        <div className="member-id-stack">
+                          <div className="member-name-inline">
+                            <strong>{item.member.name}</strong>
+                            <span className="uid-chip" dir="ltr">
+                              #{item.shortUid}
+                            </span>
+                            {item.isDuplicateName && (
+                              <span className="duplicate-chip">حساب مكرر</span>
+                            )}
+                          </div>
+                          <span className="member-sub-time">
+                            آخر نشاط: {formatRelativeTimeAr(item.lastActivityAt, now)} •{' '}
+                            {formatClockTime(item.lastActivityAt)}
+                          </span>
+                        </div>
+                      </div>
+                      <span className="points-pill">⭐ {item.points}</span>
+                    </div>
+
+                    <div className="leader-mobile-metrics">
+                      <div className="leader-mobile-metric-row">
+                        <span className="metric-label">العادات اليوم:</span>
+                        <span
+                          className={`member-pct-pill ${item.progress.percentage === 100 ? 'is-full' : ''}`}
+                        >
+                          {item.progress.completed}/{item.progress.total} ({item.progress.percentage}%)
+                        </span>
+                      </div>
+                      <div className="table-habits-names">
+                        {item.completedHabitNames.length > 0
+                          ? `المكتمل: ${item.completedHabitNames.join('، ')}`
+                          : 'لم تُكتمل عادة بعد'}
+                      </div>
+                      <div className="leader-mobile-badges">
+                        {item.expiredCount > 0 ? (
+                          <span className="table-alert-tag">⚠️ {item.expiredCount} مهام متأخرة</span>
+                        ) : (
+                          <span className="table-clean-tag">✓ لا يوجد تأخير</span>
+                        )}
+                        {item.activePunishments.length > 0 ? (
+                          <span className="table-alert-tag">
+                            🎀 {item.activePunishments.length} عقوبة نشطة
+                          </span>
+                        ) : (
+                          <span className="table-clean-tag">لا توجد عقوبات</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="leader-mobile-actions">
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={Boolean(busyMap[`push_${item.member.uid}`])}
+                        onClick={() =>
+                          handleSendPush({
+                            broadcast: false,
+                            uid: item.member.uid,
+                            name: item.member.name
+                          })
+                        }
+                      >
+                        {busyMap[`push_${item.member.uid}`] ? '...' : '🔔 إرسال إشعار'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger-soft btn-sm"
+                        disabled={kickingUid === item.member.uid}
+                        onClick={() => setConfirmKickMember(item.member)}
+                      >
+                        🚫 طرد
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-sm"
+                        onClick={() => setSelectedLogsMember(item.member)}
+                      >
+                        📜 السجل
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop View (>= 768px): Horizontal scrollable table */}
               <div className="leader-table-scroll">
                 <table className="leader-table">
                   <thead>
                     <tr>
-                      <th>الاسم</th>
+                      <th>الاسم والمعرّف</th>
                       <th>العادات المكتملة اليوم</th>
                       <th>النقاط</th>
                       <th>العقوبات</th>
@@ -755,8 +865,16 @@ export function LeaderDashboard({
                             <span className="user-avatar-badge table-avatar" aria-hidden="true">
                               {(item.member.name || 'م').slice(0, 1)}
                             </span>
-                            <div>
-                              <strong>{item.member.name}</strong>
+                            <div className="member-id-stack">
+                              <div className="member-name-inline">
+                                <strong>{item.member.name}</strong>
+                                <span className="uid-chip" dir="ltr">
+                                  #{item.shortUid}
+                                </span>
+                                {item.isDuplicateName && (
+                                  <span className="duplicate-chip">مكرر</span>
+                                )}
+                              </div>
                               {item.expiredCount > 0 && (
                                 <span className="table-alert-tag">⚠️ {item.expiredCount} متأخر</span>
                               )}
@@ -840,6 +958,8 @@ export function LeaderDashboard({
               {filteredMembers.map((item) => {
                 const {
                   member,
+                  shortUid,
+                  isDuplicateName,
                   habits,
                   progress,
                   points,
@@ -861,8 +981,16 @@ export function LeaderDashboard({
                           {(member.name || 'م').slice(0, 1)}
                         </span>
                         <div style={{ minWidth: 0 }}>
-                          <h2 className="member-name">{member.name}</h2>
-                          <p className="member-email">⭐ {points} نقطة</p>
+                          <div className="member-name-inline">
+                            <h2 className="member-name">{member.name}</h2>
+                            <span className="uid-chip" dir="ltr">
+                              #{shortUid}
+                            </span>
+                            {isDuplicateName && <span className="duplicate-chip">مكرر</span>}
+                          </div>
+                          <p className="member-email">
+                            ⭐ {points} نقطة • {formatRelativeTimeAr(lastActivityAt, now)}
+                          </p>
                         </div>
                       </div>
 

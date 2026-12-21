@@ -2496,3 +2496,144 @@ input {
     grid-template-columns: 1fr;
   }
 }
+
+/* Responsive Mobile Member List & Duplicate Account Badges */
+.app-shell {
+  overflow-x: hidden;
+}
+
+.leader-table-card {
+  overflow-x: hidden;
+}
+
+.member-id-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.member-name-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.uid-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.45rem;
+  border-radius: var(--radius-pill);
+  background: var(--bg-blush);
+  border: 1px solid var(--bg-soft-pink);
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.duplicate-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.5rem;
+  border-radius: var(--radius-pill);
+  background: #FEF3C7;
+  border: 1px solid #FCD34D;
+  color: #92400E;
+  font-size: 0.7rem;
+  font-weight: 800;
+}
+
+.member-sub-time {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.leader-mobile-list {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .leader-table-scroll {
+    display: none;
+  }
+
+  .leader-mobile-list {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.85rem;
+    padding: 0.85rem;
+    overflow-x: hidden;
+  }
+
+  .leader-mobile-item {
+    background: var(--surface-white);
+    border: 1.5px solid var(--bg-soft-pink);
+    border-radius: 1rem;
+    padding: 0.9rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+    box-shadow: 0 6px 18px -12px rgba(231, 84, 128, 0.2);
+  }
+
+  .leader-mobile-item.is-alert {
+    background: #FFF7F7;
+    border-color: #FCA5A5;
+  }
+
+  .leader-mobile-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.6rem;
+  }
+
+  .leader-mobile-metrics {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.65rem 0.75rem;
+    border-radius: 0.85rem;
+    background: var(--surface-pearl);
+    border: 1px solid var(--bg-blush);
+  }
+
+  .leader-mobile-metric-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .metric-label {
+    font-size: 0.8rem;
+    font-weight: 800;
+    color: var(--text-muted);
+  }
+
+  .leader-mobile-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .leader-mobile-badges .table-alert-tag {
+    margin-right: 0;
+  }
+
+  .leader-mobile-actions {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: 0.45rem;
+  }
+
+  .leader-mobile-actions .btn {
+    padding: 0.55rem 0.7rem;
+    font-size: 0.8rem;
+    white-space: nowrap;
+  }
+}
