@@ -155,6 +155,8 @@ export function ImtinanTracker({
   // Punishment Roulette Modal State
   const punishmentQueueRef = useRef<PunishmentJob[]>([]);
   const [activePunishmentJob, setActivePunishmentJob] = useState<PunishmentJob | null>(null);
+  const activePunishmentJobRef = useRef<PunishmentJob | null>(null);
+  activePunishmentJobRef.current = activePunishmentJob;
   const [rouletteText, setRouletteText] = useState('جاري اختيار العقوبة...');
   const [rouletteSpinning, setRouletteSpinning] = useState(false);
   const [rouletteResult, setRouletteResult] = useState<string | null>(null);
@@ -578,8 +580,8 @@ export function ImtinanTracker({
             message: `تم تطبيق عقوبة (${nextJob!.habitName}): ${chosen.text}`
           });
           notifyLeader(
-            '⚠️ عقوبة جديدة — امتنان',
-            `⚠️ ${memberName} أخذ عقوبة: ${chosen.text}`
+            '⚠️ عقوبة جديدة',
+            `${memberName} أخذ عقوبة: ${chosen.text}`
           );
         }
       }
@@ -596,11 +598,11 @@ export function ImtinanTracker({
         habitName: habit.name,
         reasonText
       });
-      if (!activePunishmentJob) {
+      if (!activePunishmentJobRef.current) {
         startNextPunishmentModal();
       }
     },
-    [activePunishmentJob, startNextPunishmentModal]
+    [startNextPunishmentModal]
   );
 
   const openPreviewPunishment = useCallback(() => {
@@ -854,7 +856,7 @@ export function ImtinanTracker({
           message: `بدأت جلسة مذاكرة لمدة ${formatDurationLabel(habit.durationHours, habit.durationMinutes)} 📚`
         });
         showToast('بدأت جلسة المذاكرة! بالتوفيق والتركيز 📚✨');
-        notifyLeader('📚 جلسة مذاكرة — امتنان', `📚 ${memberName} بدأ جلسة مذاكرة`);
+        notifyLeader('📚 بدء مذاكرة', `${memberName} بدأ جلسة مذاكرة`);
         return;
       }
 
@@ -913,7 +915,7 @@ export function ImtinanTracker({
         });
         playSoftChime('celebrate');
         showToast(`تصبحين على خير 🌙 تم بدء عداد الـ ${habit.minSleepHours || 8} ساعات نوم`);
-        notifyLeader('😴 تحديث النوم — امتنان', `😴 ${memberName} بدأ النوم`);
+        notifyLeader('😴 بدء النوم', `${memberName} بدأ النوم`);
         return;
       }
 
@@ -1994,8 +1996,8 @@ export function ImtinanTracker({
                               message: `أكملت العقوبة: ${item.text} ✓`
                             });
                             notifyLeader(
-                              '🎉 تنفيذ عقوبة — امتنان',
-                              `🎉 ${memberName} نفّذ العقوبة: ${item.text}`
+                              '🎉 تنفيذ عقوبة',
+                              `${memberName} نفّذ العقوبة: ${item.text}`
                             );
                             showToast('تم إكمال العقوبة وإزالتها من القائمة ✨');
                           }}

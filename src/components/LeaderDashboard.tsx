@@ -67,6 +67,7 @@ export function LeaderDashboard({
   // Leader Web Push subscription state
   const [leaderPushSubscribed, setLeaderPushSubscribed] = useState(false);
   const [leaderPushBusy, setLeaderPushBusy] = useState(false);
+  const [leaderTestPushBusy, setLeaderTestPushBusy] = useState(false);
   const [showLeaderIosGuide, setShowLeaderIosGuide] = useState(false);
 
   // Push Notification Panel State
@@ -137,6 +138,46 @@ export function LeaderDashboard({
       pushToast(msg);
     } finally {
       setLeaderPushBusy(false);
+    }
+  };
+
+  const handleTestLeaderPush = async () => {
+    if (leaderTestPushBusy) return;
+    setLeaderTestPushBusy(true);
+    try {
+      const res = await fetch('/api/push/notify-leader', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: '🧪 تجربة إشعار الليدر',
+          body: 'اشتراك إشعارات جهاز الليدر يعمل بنجاح ✓ (اضغط للفتح على /leader)'
+        })
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        sent?: number;
+        failed?: number;
+        totalSubscriptions?: number;
+        message?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        pushToast(`فشل إرسال إشعار الليدر: ${data.error || res.status}`);
+      } else if (data.totalSubscriptions === 0) {
+        pushToast(
+          data.message ||
+            'لا يوجد اشتراك محفوظ لليدر بعد — اضغط "تفعيل إشعارات الليدر" أولاً.'
+        );
+      } else {
+        pushToast(
+          `تم إرسال إشعار تجريبي لجهاز الليدر (${data.sent || 0}/${data.totalSubscriptions}) 🔔✨`
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذّر الاتصال بخادم الإشعارات.';
+      pushToast(msg);
+    } finally {
+      setLeaderTestPushBusy(false);
     }
   };
 
@@ -495,6 +536,15 @@ export function LeaderDashboard({
                     ? 'إشعارات الليدر مفعّلة ✓'
                     : 'تفعيل إشعارات الليدر'}
               </span>
+            </button>
+            <button
+              type="button"
+              className="pill-btn pill-btn-outline"
+              disabled={leaderTestPushBusy}
+              onClick={handleTestLeaderPush}
+            >
+              <span aria-hidden="true">🧪</span>
+              <span>{leaderTestPushBusy ? 'جاري التجربة...' : 'تجربة إشعار الليدر'}</span>
             </button>
             <Link
               href="/"

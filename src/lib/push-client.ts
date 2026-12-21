@@ -184,7 +184,7 @@ export async function subscribeUserToWebPush(params: {
 
 /**
  * Fire-and-forget helper to send a Web Push notification to the Leader's device(s).
- * Never blocks or throws in member UI even if push delivery fails.
+ * Never blocks or throws in member UI even if push delivery fails, while logging errors clearly.
  */
 export function notifyLeader(eventTitle: string, eventBody: string): void {
   if (typeof window === 'undefined') return;
@@ -196,10 +196,29 @@ export function notifyLeader(eventTitle: string, eventBody: string): void {
     void fetch('/api/push/notify-leader', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, body }),
-      keepalive: true
-    }).catch(() => {});
-  } catch {
-    // Never interrupt member interactions
+      body: JSON.stringify({ title, body })
+    })
+      .then(async (res) => {
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          sent?: number;
+          totalSubscriptions?: number;
+          error?: string;
+          message?: string;
+        };
+        if (!res.ok || !data.ok) {
+          console.error('[Imtinan notifyLeader] Request failed:', res.status, data);
+        } else if (data.totalSubscriptions === 0) {
+          console.error(
+            '[Imtinan notifyLeader] No leader pushSubscriptions found in Firestore (users/leader/pushSubscriptions):',
+            data.message || data
+          );
+        }
+      })
+      .catch((err) => {
+        console.error('[Imtinan notifyLeader] Network error:', err);
+      });
+  } catch (err) {
+    console.error('[Imtinan notifyLeader] Unexpected error:', err);
   }
 }

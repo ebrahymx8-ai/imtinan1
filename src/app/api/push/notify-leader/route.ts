@@ -27,17 +27,20 @@ interface NotifyLeaderBody {
 
 export async function POST(request: Request) {
   try {
-    const reqBody = (await request.json()) as NotifyLeaderBody;
+    const reqBody = (await request.json().catch(() => ({}))) as NotifyLeaderBody;
 
     const vapidPublicKey = cleanEnv(process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY);
     const vapidPrivateKey = cleanEnv(process.env.VAPID_PRIVATE_KEY);
     const vapidSubject = cleanEnv(process.env.VAPID_SUBJECT) || 'mailto:admin@imtinan.app';
 
     if (!vapidPublicKey || !vapidPrivateKey) {
+      console.error(
+        '[/api/push/notify-leader] Missing VAPID env vars (NEXT_PUBLIC_VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY).'
+      );
       return NextResponse.json(
         {
           ok: false,
-          error: 'VAPID keys are not configured.'
+          error: 'مفاتيح VAPID غير مضبوطة في متغيرات البيئة.'
         },
         { status: 500 }
       );
@@ -45,13 +48,16 @@ export async function POST(request: Request) {
 
     const subscriptions = await listUserPushSubscriptions('leader');
     if (subscriptions.length === 0) {
+      console.error(
+        '[/api/push/notify-leader] No subscriptions found under users/leader/pushSubscriptions.'
+      );
       return NextResponse.json({
         ok: true,
         sent: 0,
         failed: 0,
         removedExpired: 0,
         totalSubscriptions: 0,
-        message: 'لا يوجد جهاز ليدر مفعّل للإشعارات بعد.'
+        message: 'لا يوجد جهاز ليدر مفعّل للإشعارات بعد (اضغط "تفعيل إشعارات الليدر" أولاً).'
       });
     }
 
@@ -64,13 +70,13 @@ export async function POST(request: Request) {
 
     if (!title || !body) {
       if (reqBody.event === 'new_member') {
-        title = title || '🌸 مشترك جديد في امتنان';
-        body = body || `انضم مشترك جديد إلى امتنان: ${memberName} ✨`;
+        title = title || '👤 مشترك جديد في امتنان';
+        body = body || `👤 مشترك جديد: ${memberName} انضم إلى امتنان`;
       } else {
-        title = title || '🎉 إنجاز جديد في امتنان';
+        title = title || '✅ إنجاز مهمة — امتنان';
         body =
           body ||
-          `أتمّ ${memberName} مهمة "${habitName || 'عادة يومية'}"${details ? ` (${details})` : ''} ✓`;
+          `✅ ${memberName} أنجز ${habitName || 'مهمة يومية'}${details ? ` (${details})` : ''}`;
       }
     }
 
@@ -90,6 +96,7 @@ export async function POST(request: Request) {
     let sent = 0;
     let failed = 0;
     let removedExpired = 0;
+    const errors: string[] = [];
 
     await Promise.all(
       subscriptions.map(async (sub) => {
@@ -109,9 +116,16 @@ export async function POST(request: Request) {
             typeof err === 'object' && err !== null && 'statusCode' in err
               ? Number((err as { statusCode?: number }).statusCode)
               : 0;
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(
+            `[/api/push/notify-leader] Failed sending to leader sub ${sub.subId} (status ${statusCode}):`,
+            msg
+          );
           if (statusCode === 404 || statusCode === 410) {
             await deletePushSubscription('leader', sub.subId);
             removedExpired += 1;
+          } else {
+            errors.push(msg);
           }
         }
       })
@@ -122,10 +136,12 @@ export async function POST(request: Request) {
       sent,
       failed,
       removedExpired,
-      totalSubscriptions: subscriptions.length
+      totalSubscriptions: subscriptions.length,
+      errors: errors.slice(0, 5)
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to notify leader';
+    console.error('[/api/push/notify-leader] Unexpected error:', err);
     return NextResponse.json({ ok: false, error: message }, { status: 500 });
   }
 }
