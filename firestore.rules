@@ -17,5 +17,9 @@ service cloud.firestore {
         allow read, write: if true;
       }
     }
+
+    match /memberAccess/{normalizedName} {
+      allow read, write: if true;
+    }
   }
 }

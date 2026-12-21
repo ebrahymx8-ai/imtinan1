@@ -37,6 +37,12 @@ import {
   subscribeMemberLogs,
   type UserProfileDoc
 } from '@/lib/firestore-sync';
+import {
+  leaderApproveMemberAccess,
+  leaderSetMemberKicked,
+  subscribeAllMemberAccess,
+  type MemberAccessDoc
+} from '@/lib/member-access';
 
 type FilterMode = 'all' | 'alerts' | 'punishments' | 'completed';
 
@@ -54,6 +60,7 @@ export function LeaderDashboard({
 }) {
   const firebaseReady = isFirebaseConfigured();
   const [members, setMembers] = useState<UserProfileDoc[]>([]);
+  const [accessDocs, setAccessDocs] = useState<MemberAccessDoc[]>([]);
   const [loadingMembers, setLoadingMembers] = useState(true);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [now, setNow] = useState<number>(() => Date.now());
@@ -205,7 +212,14 @@ export function LeaderDashboard({
       }
     );
 
-    return () => unsub();
+    const unsubAccess = subscribeAllMemberAccess((items) => {
+      setAccessDocs(items);
+    });
+
+    return () => {
+      unsub();
+      unsubAccess();
+    };
   }, [firebaseReady]);
 
   // Live 1-second clock so countdowns and red expired alerts update dynamically
@@ -314,6 +328,47 @@ export function LeaderDashboard({
     );
     return { totalMembers, avgPct, totalPoints, totalRedAlerts, totalActivePunishments };
   }, [enrichedMembers]);
+
+  const pendingRequests = useMemo(
+    () => accessDocs.filter((doc) => doc.status === 'pending'),
+    [accessDocs]
+  );
+
+  const kickedRecords = useMemo(
+    () => accessDocs.filter((doc) => doc.status === 'kicked'),
+    [accessDocs]
+  );
+
+  const handleApproveAccess = async (item: MemberAccessDoc) => {
+    const busyKey = `access_approve_${item.normalizedName}`;
+    setBusyMap((prev) => ({ ...prev, [busyKey]: true }));
+    try {
+      await leaderApproveMemberAccess(item);
+      pushToast(`تمت الموافقة على انضمام "${item.name}" وتفعيل حسابها بنجاح ✓🌸`);
+    } catch {
+      pushToast('تعذّرت الموافقة على الطلب، يرجى المحاولة مرة أخرى.');
+    } finally {
+      setBusyMap((prev) => ({ ...prev, [busyKey]: false }));
+    }
+  };
+
+  const handleRejectOrBanAccess = async (item: MemberAccessDoc) => {
+    const busyKey = `access_ban_${item.normalizedName}`;
+    setBusyMap((prev) => ({ ...prev, [busyKey]: true }));
+    try {
+      await leaderSetMemberKicked({
+        name: item.name,
+        normalizedName: item.normalizedName,
+        uid: item.uid,
+        requestedAtMs: item.requestedAtMs
+      });
+      pushToast(`تم رفض وحظر "${item.name}" بنجاح 🚫`);
+    } catch {
+      pushToast('تعذّر تحديث حالة الحظر، يرجى المحاولة مرة أخرى.');
+    } finally {
+      setBusyMap((prev) => ({ ...prev, [busyKey]: false }));
+    }
+  };
 
   // Search & Filter
   const filteredMembers = useMemo(() => {
@@ -483,7 +538,8 @@ export function LeaderDashboard({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           pin: leaderPin,
-          uid: target.uid
+          uid: target.uid,
+          memberName: target.name
         })
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -596,6 +652,113 @@ export function LeaderDashboard({
           ⚠️ {firestoreError}
         </div>
       )}
+
+      {/* Join Requests & Kicked Members Management Panel */}
+      <section className="access-panel-card" aria-label="طلبات الانضمام والمطرودين">
+        <div className="leader-table-head">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <h2>🛡️ طلبات الانضمام والمطرودين</h2>
+            {pendingRequests.length > 0 && (
+              <span className="count-badge">{pendingRequests.length} بانتظار الموافقة</span>
+            )}
+          </div>
+          <span className="mini-pill">
+            {pendingRequests.length} طلب • {kickedRecords.length} مطرود
+          </span>
+        </div>
+
+        <div className="access-panel-body">
+          {pendingRequests.length === 0 && kickedRecords.length === 0 ? (
+            <p className="drawer-hint">
+              لا توجد طلبات انضمام معلّقة أو حسابات مطرودة حالياً ✨
+            </p>
+          ) : (
+            <div className="access-lists-grid">
+              {/* Pending Requests */}
+              {pendingRequests.length > 0 && (
+                <div className="access-sublist">
+                  <h3 className="access-sublist-title">
+                    ⏳ طلبات بانتظار موافقة الليدر ({pendingRequests.length})
+                  </h3>
+                  {pendingRequests.map((item) => (
+                    <div key={item.normalizedName} className="access-row is-pending">
+                      <div className="access-row-info min-w-0">
+                        <div className="member-name-inline">
+                          <strong>{item.name}</strong>
+                          <span className="duplicate-chip">
+                            {item.rejoinRequested ? '🔄 طلب إعادة انضمام' : '✨ طلب جديد'}
+                          </span>
+                        </div>
+                        <span className="member-sub-time">
+                          {formatRelativeTimeAr(item.updatedAtMs, now)} •{' '}
+                          {formatClockTime(item.updatedAtMs)}
+                        </span>
+                      </div>
+                      <div className="access-row-actions">
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={Boolean(busyMap[`access_approve_${item.normalizedName}`])}
+                          onClick={() => handleApproveAccess(item)}
+                        >
+                          {busyMap[`access_approve_${item.normalizedName}`]
+                            ? '...'
+                            : '✓ موافقة'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger-soft btn-sm"
+                          disabled={Boolean(busyMap[`access_ban_${item.normalizedName}`])}
+                          onClick={() => handleRejectOrBanAccess(item)}
+                        >
+                          🚫 رفض / حظر
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Kicked / Excluded Members */}
+              {kickedRecords.length > 0 && (
+                <div className="access-sublist">
+                  <h3 className="access-sublist-title">
+                    🚫 الحسابات المطرودة والمحظورة ({kickedRecords.length})
+                  </h3>
+                  {kickedRecords.map((item) => (
+                    <div key={item.normalizedName} className="access-row is-kicked">
+                      <div className="access-row-info min-w-0">
+                        <div className="member-name-inline">
+                          <strong>{item.name}</strong>
+                          <span className="table-alert-tag" style={{ marginRight: 0 }}>
+                            مطرود 🚫
+                          </span>
+                        </div>
+                        <span className="member-sub-time">
+                          آخر تحديث: {formatRelativeTimeAr(item.updatedAtMs, now)} •{' '}
+                          {formatClockTime(item.updatedAtMs)}
+                        </span>
+                      </div>
+                      <div className="access-row-actions">
+                        <button
+                          type="button"
+                          className="btn btn-soft btn-sm"
+                          disabled={Boolean(busyMap[`access_approve_${item.normalizedName}`])}
+                          onClick={() => handleApproveAccess(item)}
+                        >
+                          {busyMap[`access_approve_${item.normalizedName}`]
+                            ? '...'
+                            : '↩️ إعادة السماح / موافقة جديدة'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
 
       {/* KPI Summary Cards */}
       <section className="leader-kpi-grid" aria-label="ملخص المتابعة اليومية">

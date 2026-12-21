@@ -8,6 +8,7 @@ export const dynamic = 'force-dynamic';
 interface DeleteMemberRequestBody {
   pin?: string;
   uid?: string;
+  memberName?: string;
 }
 
 export async function POST(request: Request) {
@@ -28,7 +29,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const result = await deleteMemberCompletely(uid);
+    const result = await deleteMemberCompletely(uid, body.memberName);
     return NextResponse.json({
       ok: true,
       uid,

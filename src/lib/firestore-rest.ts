@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { firebaseConfig } from './firebase';
+import { normalizeMemberName } from './member-access';
 
 export interface StoredPushSubscription {
   subId: string;
@@ -252,24 +253,86 @@ async function deleteAllDocsInSubcollection(uid: string, subcollection: string):
   return deleted;
 }
 
-export async function deleteMemberCompletely(uid: string): Promise<{
+export async function markMemberAccessKickedInFirestore(params: {
+  name: string;
+  uid: string;
+}): Promise<{ normalizedName: string }> {
+  const cleanName = params.name.trim() || 'مشتركة امتنان';
+  const normalizedName = normalizeMemberName(cleanName);
+  const now = Date.now();
+  const url = `${getBaseUrl()}/memberAccess/${encodeURIComponent(normalizedName)}`;
+
+  const payload: { fields: Record<string, FirestoreValue> } = {
+    fields: {
+      normalizedName: { stringValue: normalizedName },
+      name: { stringValue: cleanName },
+      status: { stringValue: 'kicked' },
+      uid: { stringValue: params.uid },
+      rejoinRequested: { booleanValue: false },
+      requestedAtMs: { integerValue: String(now) },
+      updatedAtMs: { integerValue: String(now) }
+    }
+  };
+
+  const res = await fetch(url, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Failed updating memberAccess/${normalizedName} (${res.status}): ${errText}`);
+  }
+
+  return { normalizedName };
+}
+
+export async function deleteMemberCompletely(
+  uid: string,
+  fallbackName?: string
+): Promise<{
   deletedPushSubscriptions: number;
   deletedDays: number;
   deletedLogs: number;
+  kickedNormalizedName: string | null;
 }> {
   const safeUid = encodeURIComponent(uid);
+  const userUrl = `${getBaseUrl()}/users/${safeUid}`;
+
+  // Read member's name before deletion so we can mark memberAccess/{normalizedName} as 'kicked'
+  let resolvedName = (fallbackName || '').trim();
+  try {
+    const userSnapRes = await fetch(userUrl, { method: 'GET', cache: 'no-store' });
+    if (userSnapRes.ok) {
+      const docData = (await userSnapRes.json()) as FirestoreDocument;
+      const docName = readStringField(docData.fields, 'name');
+      if (docName) resolvedName = docName;
+    }
+  } catch {
+    // Use fallbackName if read fails
+  }
+
   const [deletedPushSubscriptions, deletedDays, deletedLogs] = await Promise.all([
     deleteAllDocsInSubcollection(uid, 'pushSubscriptions'),
     deleteAllDocsInSubcollection(uid, 'days'),
     deleteAllDocsInSubcollection(uid, 'logs')
   ]);
 
-  const userUrl = `${getBaseUrl()}/users/${safeUid}`;
   const res = await fetch(userUrl, { method: 'DELETE' });
   if (!res.ok && res.status !== 404) {
     const errText = await res.text();
     throw new Error(`Failed deleting users/${uid} (${res.status}): ${errText}`);
   }
 
-  return { deletedPushSubscriptions, deletedDays, deletedLogs };
+  let kickedNormalizedName: string | null = null;
+  if (resolvedName) {
+    const kicked = await markMemberAccessKickedInFirestore({
+      name: resolvedName,
+      uid
+    });
+    kickedNormalizedName = kicked.normalizedName;
+  }
+
+  return { deletedPushSubscriptions, deletedDays, deletedLogs, kickedNormalizedName };
 }
