@@ -22,6 +22,7 @@ export interface Habit {
   mode?: 'duration' | 'targetTime';
   durationHours?: number;
   durationMinutes?: number;
+  startTime?: string;
   targetTime?: string;
   // Water specific
   dailyGoal?: number;
@@ -87,6 +88,9 @@ export interface HabitEvaluation {
   progressRatio: number;
   isWarning: boolean;
   isExpired: boolean;
+  isOutsideWindow?: boolean;
+  nextOpenTimestamp?: number;
+  windowEndTimestamp?: number;
   canCompleteNow?: boolean;
   unlockWindow?: number;
   goalReached?: boolean;
@@ -109,6 +113,7 @@ export interface HabitTemplate {
   mode?: 'duration' | 'targetTime';
   durationHours?: number;
   durationMinutes?: number;
+  startTime?: string;
   targetTime?: string;
   dailyGoal?: number;
   dailyLimit?: number;
@@ -137,7 +142,8 @@ export const CORE_HABIT_TEMPLATES: HabitTemplate[] = [
     type: 'coffee',
     name: 'القهوة',
     icon: 'coffee',
-    subtitle: 'كوب واحد فقط يومياً',
+    subtitle: 'كوب واحد يومياً (6:00 ص – 6:00 م)',
+    startTime: '06:00',
     targetTime: '18:00',
     dailyLimit: 1,
     isCore: true
@@ -214,6 +220,96 @@ export function getStudyUnlockWindowMs(totalDurationMs: number): number {
   return total >= 5 * 60 * 1000 ? 60 * 1000 : Math.min(10 * 1000, Math.round(total * 0.2));
 }
 
+export function parseTimeOfDay(timeStr: string, fallbackH: number, fallbackM: number): { hours: number; minutes: number } {
+  const parts = String(timeStr || '').split(':');
+  const h = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10);
+  return {
+    hours: Number.isFinite(h) ? Math.max(0, Math.min(23, h)) : fallbackH,
+    minutes: Number.isFinite(m) ? Math.max(0, Math.min(59, m)) : fallbackM
+  };
+}
+
+export function computeDailyCoffeeWindow(
+  startTimeStr: string = '06:00',
+  endTimeStr: string = '18:00',
+  nowMs: number = Date.now()
+): {
+  isOpen: boolean;
+  windowStartMs: number;
+  windowEndMs: number;
+  nextOpenMs: number;
+  remainingMs: number;
+  totalDurationMs: number;
+} {
+  const start = parseTimeOfDay(startTimeStr, 6, 0);
+  const end = parseTimeOfDay(endTimeStr, 18, 0);
+
+  const d = new Date(nowMs);
+  const y = d.getFullYear();
+  const mo = d.getMonth();
+  const day = d.getDate();
+
+  const todayStart = new Date(y, mo, day, start.hours, start.minutes, 0, 0).getTime();
+  const todayEnd = new Date(y, mo, day, end.hours, end.minutes, 0, 0).getTime();
+
+  // Normal daytime window (e.g., 06:00 -> 18:00)
+  if (todayEnd > todayStart) {
+    const totalDurationMs = Math.max(60 * 1000, todayEnd - todayStart);
+    if (nowMs >= todayStart && nowMs < todayEnd) {
+      return {
+        isOpen: true,
+        windowStartMs: todayStart,
+        windowEndMs: todayEnd,
+        nextOpenMs: todayStart,
+        remainingMs: todayEnd - nowMs,
+        totalDurationMs
+      };
+    }
+    const nextOpenMs = nowMs < todayStart ? todayStart : todayStart + 24 * 60 * 60 * 1000;
+    return {
+      isOpen: false,
+      windowStartMs: todayStart,
+      windowEndMs: todayEnd,
+      nextOpenMs,
+      remainingMs: Math.max(0, nextOpenMs - nowMs),
+      totalDurationMs
+    };
+  }
+
+  // Fallback for overnight custom window (start >= end)
+  const tomorrowEnd = todayEnd + 24 * 60 * 60 * 1000;
+  const yesterdayStart = todayStart - 24 * 60 * 60 * 1000;
+  if (nowMs >= todayStart) {
+    return {
+      isOpen: true,
+      windowStartMs: todayStart,
+      windowEndMs: tomorrowEnd,
+      nextOpenMs: todayStart,
+      remainingMs: Math.max(0, tomorrowEnd - nowMs),
+      totalDurationMs: Math.max(60 * 1000, tomorrowEnd - todayStart)
+    };
+  }
+  if (nowMs < todayEnd) {
+    return {
+      isOpen: true,
+      windowStartMs: yesterdayStart,
+      windowEndMs: todayEnd,
+      nextOpenMs: yesterdayStart,
+      remainingMs: Math.max(0, todayEnd - nowMs),
+      totalDurationMs: Math.max(60 * 1000, todayEnd - yesterdayStart)
+    };
+  }
+  return {
+    isOpen: false,
+    windowStartMs: todayStart,
+    windowEndMs: tomorrowEnd,
+    nextOpenMs: todayStart,
+    remainingMs: Math.max(0, todayStart - nowMs),
+    totalDurationMs: Math.max(60 * 1000, tomorrowEnd - todayStart)
+  };
+}
+
 export function createHabit(template: HabitTemplate, nowMs: number = Date.now()): Habit {
   const now = typeof nowMs === 'number' ? nowMs : Date.now();
   const type = template.type || 'custom';
@@ -241,20 +337,23 @@ export function createHabit(template: HabitTemplate, nowMs: number = Date.now())
   }
 
   if (type === 'coffee') {
-    const deadline = computeTargetFromTimeOfDay(template.targetTime || '18:00', now);
+    const startTime = template.startTime || '06:00';
+    const targetTime = template.targetTime || '18:00';
+    const win = computeDailyCoffeeWindow(startTime, targetTime, now);
     return {
       id: template.id || 'coffee',
       type: 'coffee',
       name: template.name || 'القهوة',
-      subtitle: template.subtitle || 'كوب واحد فقط يومياً',
+      subtitle: template.subtitle || 'كوب واحد يومياً (6:00 ص – 6:00 م)',
       icon: template.icon || 'coffee',
       isCore: Boolean(template.isCore),
-      targetTime: template.targetTime || '18:00',
+      startTime,
+      targetTime,
       dailyLimit: 1,
       cupsToday: 0,
-      startedAt: now,
-      targetTimestamp: deadline.targetTimestamp,
-      totalDurationMs: deadline.totalDurationMs,
+      startedAt: win.windowStartMs,
+      targetTimestamp: win.windowEndMs,
+      totalDurationMs: win.totalDurationMs,
       status: 'active',
       completedAt: null,
       warningNotified: false
@@ -385,43 +484,47 @@ export function evaluateHabit(
   }
 
   if (habit.type === 'coffee') {
+    const startTime = habit.startTime || '06:00';
+    const targetTime = habit.targetTime || '18:00';
+    const win = computeDailyCoffeeWindow(startTime, targetTime, now);
+
     if (habit.status === 'completed' || (habit.cupsToday ?? 0) >= 1) {
       return {
         phase: 'completed',
         remainingMs: 0,
         progressRatio: 1,
         isWarning: false,
-        isExpired: false
+        isExpired: false,
+        isOutsideWindow: !win.isOpen,
+        nextOpenTimestamp: win.nextOpenMs,
+        windowEndTimestamp: win.windowEndMs
       };
     }
-    if (habit.status === 'expired') {
+
+    if (!win.isOpen) {
       return {
         phase: 'expired',
-        remainingMs: 0,
+        remainingMs: win.remainingMs,
         progressRatio: 0,
         isWarning: false,
-        isExpired: true
+        isExpired: true,
+        isOutsideWindow: true,
+        nextOpenTimestamp: win.nextOpenMs,
+        windowEndTimestamp: win.windowEndMs
       };
     }
-    const remainingMs = Math.max(0, (habit.targetTimestamp ?? now) - now);
-    if (remainingMs === 0) {
-      return {
-        phase: 'expired',
-        remainingMs: 0,
-        progressRatio: 0,
-        isWarning: false,
-        isExpired: true
-      };
-    }
-    const total = Math.max(1000, habit.totalDurationMs);
-    const thresholdMs = getWarningThresholdMs(total, TEN_MINUTES_MS);
-    const isWarning = remainingMs <= thresholdMs;
+
+    const thresholdMs = getWarningThresholdMs(win.totalDurationMs, TEN_MINUTES_MS);
+    const isWarning = win.remainingMs <= thresholdMs;
     return {
       phase: isWarning ? 'warning' : 'active',
-      remainingMs,
-      progressRatio: Math.max(0, Math.min(1, remainingMs / total)),
+      remainingMs: win.remainingMs,
+      progressRatio: Math.max(0, Math.min(1, win.remainingMs / win.totalDurationMs)),
       isWarning,
       isExpired: false,
+      isOutsideWindow: false,
+      nextOpenTimestamp: win.nextOpenMs,
+      windowEndTimestamp: win.windowEndMs,
       thresholdMs
     };
   }
@@ -611,10 +714,14 @@ export function resetWaterCycle(habit: Habit, nowMs: number = Date.now()): Habit
 export function logDailyCoffee(
   habit: Habit,
   nowMs: number = Date.now()
-): { ok: true; habit: Habit } | { ok: false; reason: 'limit_reached'; habit: Habit } {
+): { ok: true; habit: Habit } | { ok: false; reason: 'limit_reached' | 'outside_window'; habit: Habit } {
   const now = typeof nowMs === 'number' ? nowMs : Date.now();
   if ((habit.cupsToday || 0) >= 1 || habit.status === 'completed') {
     return { ok: false, reason: 'limit_reached', habit };
+  }
+  const win = computeDailyCoffeeWindow(habit.startTime || '06:00', habit.targetTime || '18:00', now);
+  if (!win.isOpen) {
+    return { ok: false, reason: 'outside_window', habit };
   }
   return {
     ok: true,
@@ -709,12 +816,16 @@ export function resetHabitCycle(habit: Habit, nowMs: number = Date.now()): Habit
     return resetWaterCycle(habit, now);
   }
   if (habit.type === 'coffee') {
-    const deadline = computeTargetFromTimeOfDay(habit.targetTime || '18:00', now);
+    const startTime = habit.startTime || '06:00';
+    const targetTime = habit.targetTime || '18:00';
+    const win = computeDailyCoffeeWindow(startTime, targetTime, now);
     return {
       ...habit,
-      startedAt: now,
-      targetTimestamp: deadline.targetTimestamp,
-      totalDurationMs: deadline.totalDurationMs,
+      startTime,
+      targetTime,
+      startedAt: win.windowStartMs,
+      targetTimestamp: win.windowEndMs,
+      totalDurationMs: win.totalDurationMs,
       cupsToday: 0,
       status: 'active',
       completedAt: null,
@@ -893,11 +1004,24 @@ export function formatRelativeTimeAr(timestampMs?: number | null, nowMs: number 
   return formatClockTime(timestampMs);
 }
 
+export function formatTimeStringShort(timeStr: string): string {
+  const parts = String(timeStr || '00:00').split(':');
+  let hours = Math.max(0, Math.min(23, parseInt(parts[0], 10) || 0));
+  const minutes = String(Math.max(0, Math.min(59, parseInt(parts[1], 10) || 0))).padStart(2, '0');
+  const period = hours >= 12 ? 'م' : 'ص';
+  hours = hours % 12 || 12;
+  return `${hours}:${minutes} ${period}`;
+}
+
 function sanitizeHabit(habit: Habit): Habit {
   const clean: Habit = { ...habit };
   // Strip legacy punishment flag if present in old Firestore/localStorage documents
   if ('punishmentTriggered' in clean) {
     delete (clean as unknown as Record<string, unknown>).punishmentTriggered;
+  }
+  if (clean.type === 'coffee') {
+    clean.startTime = clean.startTime || '06:00';
+    clean.targetTime = clean.targetTime || '18:00';
   }
   return clean;
 }

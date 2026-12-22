@@ -34,6 +34,7 @@ import {
   formatDurationLabel,
   formatRelativeTimeAr,
   formatTimeString,
+  formatTimeStringShort,
   getDailyProgress,
   getLocalDateKey,
   loadLocalState,
@@ -112,15 +113,23 @@ function buildPreExpiryReminderSpec(
     };
   }
 
-  if (habit.type === 'coffee' && habit.status === 'active' && (habit.cupsToday || 0) < 1) {
-    const cycleKey = `coffee_${dateKey}_${habit.targetTime || '18:00'}_${habit.targetTimestamp || 0}`;
+  if (
+    habit.type === 'coffee' &&
+    !ev.isOutsideWindow &&
+    habit.status !== 'completed' &&
+    (habit.cupsToday || 0) < 1
+  ) {
+    const closeTime = habit.targetTime || '18:00';
+    const closeLabel = formatTimeStringShort(closeTime);
+    const windowEndTs = ev.windowEndTimestamp || habit.targetTimestamp || 0;
+    const cycleKey = `coffee_${dateKey}_${closeTime}_${windowEndTs}`;
     return {
       type: 'coffee',
       habitId: habit.id,
       cycleKey,
       title: '☕ اقتراب وقت انتهاء القهوة',
-      body: 'باقي 10 دقائق على انتهاء وقت شرب القهوة!',
-      tag: `imtinan-coffee-10m-${habit.targetTimestamp || dateKey}`
+      body: `باقي 10 دقائق على آخر موعد لشرب القهوة (${closeLabel})!`,
+      tag: `imtinan-coffee-10m-${windowEndTs || dateKey}`
     };
   }
 
@@ -191,6 +200,7 @@ export function ImtinanTracker({
   const [editMode, setEditMode] = useState<'duration' | 'targetTime'>('duration');
   const [editHours, setEditHours] = useState(1);
   const [editMinutes, setEditMinutes] = useState(0);
+  const [editStartTime, setEditStartTime] = useState('06:00');
   const [editTargetTime, setEditTargetTime] = useState('20:00');
   const [editWaterGoal, setEditWaterGoal] = useState(8);
   const [editSleepHours, setEditSleepHours] = useState(8);
@@ -776,6 +786,18 @@ export function ImtinanTracker({
           return restarted;
         }
 
+        // Coffee window reopening at 06:00 AM -> restore active status cleanly
+        if (habit.type === 'coffee' && !ev.isOutsideWindow && habit.status === 'expired') {
+          mutated = true;
+          clearPreExpiryReminderFlag('coffee');
+          const reopenedHabit: Habit = {
+            ...habit,
+            status: 'active',
+            warningNotified: false
+          };
+          return reopenedHabit;
+        }
+
         // Coffee, Sleep Stage A, Custom expiry -> simple late/expired status (no punishment)
         if (ev.phase === 'expired' && habit.status !== 'expired') {
           mutated = true;
@@ -786,7 +808,7 @@ export function ImtinanTracker({
             habit.type === 'sleep'
               ? `تجاوزتِ موعد النوم (${formatTimeString(habit.targetTime || '01:30')}) ⏰`
               : habit.type === 'coffee'
-                ? `انتهى موعد القهوة اليومي (${formatTimeString(habit.targetTime || '18:00')}) ⏰`
+                ? `انتهى وقت القهوة لليوم — يفتح الساعة ${formatTimeStringShort(habit.startTime || '06:00')} ⏰`
                 : `انتهى وقت "${habit.name}" ⏰`;
 
           const expiredHabit: Habit = {
@@ -907,7 +929,11 @@ export function ImtinanTracker({
       if (action === 'coffee-done') {
         const res = logDailyCoffee(habit, currentNow);
         if (!res.ok) {
-          showToast('تنبيه: يُسمح بكوب قهوة واحد فقط في اليوم! ☕');
+          showToast(
+            res.reason === 'outside_window'
+              ? `انتهى وقت القهوة لليوم — يفتح الساعة ${formatTimeStringShort(habit.startTime || '06:00')} صباحاً ☕`
+              : 'تنبيه: يُسمح بكوب قهوة واحد فقط في اليوم! ☕'
+          );
           return;
         }
         clearPreExpiryReminderFlag('coffee');
@@ -1086,6 +1112,7 @@ export function ImtinanTracker({
         setEditMode(habit.mode === 'targetTime' ? 'targetTime' : 'duration');
         setEditHours(habit.durationHours ?? 1);
         setEditMinutes(habit.durationMinutes ?? 0);
+        setEditStartTime(habit.startTime || '06:00');
         setEditTargetTime(habit.targetTime || (habit.type === 'sleep' ? '01:30' : '18:00'));
         setEditWaterGoal(habit.dailyGoal || 8);
         setEditSleepHours(habit.minSleepHours ?? 8);
@@ -1136,7 +1163,9 @@ export function ImtinanTracker({
       updates.dailyGoal = Math.max(1, Math.min(20, Number(editWaterGoal) || 8));
       clearPreExpiryReminderFlag('water');
     } else if (editingHabit.type === 'coffee') {
+      updates.startTime = editStartTime || '06:00';
       updates.targetTime = editTargetTime || '18:00';
+      updates.subtitle = `كوب واحد يومياً (${formatTimeStringShort(updates.startTime)} – ${formatTimeStringShort(updates.targetTime)})`;
       clearPreExpiryReminderFlag('coffee');
     } else if (editingHabit.type === 'study') {
       updates.durationHours = hours;
@@ -1259,7 +1288,7 @@ export function ImtinanTracker({
         return '💧 تذكير بشرب الماء: باقي 10 دقائق على انتهاء وقت كوب الماء الحالي!';
       }
       if (h.type === 'coffee') {
-        return '☕ اقتراب وقت انتهاء القهوة: باقي 10 دقائق على انتهاء وقت شرب القهوة!';
+        return `☕ اقتراب وقت انتهاء القهوة: باقي 10 دقائق على آخر موعد لشرب القهوة (${formatTimeStringShort(h.targetTime || '18:00')})!`;
       }
       if (h.type === 'sleep') {
         return '🌙 اقتراب موعد النوم: باقي 10 دقائق على موعد النوم!';
@@ -1731,16 +1760,46 @@ export function ImtinanTracker({
                 </div>
               )}
 
-              {(editingHabit.type === 'coffee' ||
-                editingHabit.type === 'sleep' ||
+              {editingHabit.type === 'coffee' && (
+                <div className="schedule-panel">
+                  <div className="form-group">
+                    <label htmlFor="editCoffeeStartInput" className="form-sublabel">
+                      وقت بدء القهوة (الفتح)
+                    </label>
+                    <input
+                      id="editCoffeeStartInput"
+                      type="time"
+                      className="form-input time-input"
+                      value={editStartTime}
+                      onChange={(e) => setEditStartTime(e.target.value)}
+                    />
+                  </div>
+                  <div className="form-group" style={{ marginTop: '0.75rem' }}>
+                    <label htmlFor="editTargetTimeInput" className="form-sublabel">
+                      آخر موعد لشرب القهوة (الإغلاق)
+                    </label>
+                    <input
+                      id="editTargetTimeInput"
+                      type="time"
+                      className="form-input time-input"
+                      value={editTargetTime}
+                      onChange={(e) => setEditTargetTime(e.target.value)}
+                    />
+                  </div>
+                  <p className="field-hint">
+                    النافذة اليومية للقهوة: من {formatTimeStringShort(editStartTime || '06:00')} حتى{' '}
+                    {formatTimeStringShort(editTargetTime || '18:00')} (مع تنبيه قبل الإغلاق بـ 10 دقائق)
+                  </p>
+                </div>
+              )}
+
+              {(editingHabit.type === 'sleep' ||
                 (editingHabit.type === 'custom' && editMode === 'targetTime')) && (
                 <div className="schedule-panel">
                   <label htmlFor="editTargetTimeInput" className="form-sublabel">
-                    {editingHabit.type === 'coffee'
-                      ? 'آخر موعد مسموح لشرب القهوة اليوم'
-                      : editingHabit.type === 'sleep'
-                        ? 'موعد النوم الثابت'
-                        : 'اختاري وقت الانتهاء المستهدف'}
+                    {editingHabit.type === 'sleep'
+                      ? 'موعد النوم الثابت'
+                      : 'اختاري وقت الانتهاء المستهدف'}
                   </label>
                   <input
                     id="editTargetTimeInput"
@@ -2207,6 +2266,8 @@ function HabitCard({
       </>
     );
   } else if (habit.type === 'coffee') {
+    const openLabel = formatTimeStringShort(habit.startTime || '06:00');
+    const closeLabel = formatTimeStringShort(habit.targetTime || '18:00');
     counterBadge = `☕ ${habit.cupsToday || 0} / 1 كوب اليوم`;
     if (evalState.phase === 'completed') {
       statusLabel = 'تم أخذ جرعة القهوة اليومية ☕';
@@ -2224,23 +2285,21 @@ function HabitCard({
         </button>
       );
     } else if (evalState.phase === 'expired') {
-      statusLabel = 'متأخر — انتهى موعد القهوة ⏰';
+      statusLabel = `انتهى وقت القهوة لليوم — يفتح الساعة ${openLabel} ⏰`;
       statusClass += ' expired-pill';
-      metaText = `فات الموعد المحدد (${formatTimeString(habit.targetTime || '18:00')})`;
+      displayText = formatCountdown(evalState.remainingMs);
+      metaText = `النافذة اليومية (${openLabel} – ${closeLabel}) مغلقة حالياً • متأخر`;
       actions = (
-        <>
-          <button type="button" className="done-btn is-locked" disabled>
-            انتهى الوقت
-          </button>
-          <button type="button" className="reset-btn" onClick={() => onAction('reset', habit)}>
-            ↻ إعادة
-          </button>
-        </>
+        <button type="button" className="done-btn is-locked" disabled>
+          مغلق حتى {openLabel}
+        </button>
       );
     } else {
       statusLabel =
-        evalState.phase === 'warning' ? 'باقي 10 دقائق على انتهاء القهوة!' : 'متاح كوب واحد اليوم ☕';
-      metaText = `آخر موعد اليوم: ${formatTimeString(habit.targetTime || '18:00')}`;
+        evalState.phase === 'warning'
+          ? `باقي 10 دقائق على آخر موعد (${closeLabel})!`
+          : `القهوة متاحة (${openLabel} – ${closeLabel}) ☕`;
+      metaText = `آخر موعد اليوم: ${closeLabel}`;
       actions = (
         <>
           <button type="button" className="done-btn" onClick={() => onAction('coffee-done', habit)}>

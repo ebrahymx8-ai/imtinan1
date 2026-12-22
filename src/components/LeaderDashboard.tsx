@@ -24,6 +24,7 @@ import {
   formatCountdown,
   formatDurationFromMs,
   formatRelativeTimeAr,
+  formatTimeStringShort,
   getDailyProgress,
   isHabitCompletedForDay,
   type ActivityLogEntry,
@@ -1224,7 +1225,7 @@ export function LeaderDashboard({
                           detail = completed
                             ? '1/1 تم أخذ كوب اليوم ☕'
                             : isRedAlert
-                              ? 'متأخر — انتهى موعد القهوة!'
+                              ? `انتهى وقت القهوة — يفتح ${formatTimeStringShort(habit.startTime || '06:00')}`
                               : `متبقي ${formatCountdown(ev.remainingMs)}`;
                         } else if (habit.type === 'study') {
                           detail = completed

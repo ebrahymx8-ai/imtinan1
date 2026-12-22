@@ -39,21 +39,44 @@ test('Water: hourly cycle increments cupsToday, warns in last 10m, and restarts 
   assert.equal(water.targetTimestamp, expiredAt + 60 * 60 * 1000);
 });
 
-test('Coffee: 1 cup/day limit and warns 10m before deadline', () => {
-  const now = new Date(2026, 11, 13, 14, 0, 0).getTime();
-  const state = L.createInitialState(now);
-  const coffee = state.habits.find((h) => h.type === 'coffee')!;
-
-  // 10m before 18:00 -> warning
+test('Coffee: daily 06:00-18:00 window, 17:50 warning, 1 cup/day limit, closed outside window', () => {
+  const at0530 = new Date(2026, 11, 13, 5, 30, 0).getTime();
+  const at0600 = new Date(2026, 11, 13, 6, 0, 0).getTime();
+  const at1400 = new Date(2026, 11, 13, 14, 0, 0).getTime();
   const at1750 = new Date(2026, 11, 13, 17, 50, 0).getTime();
+  const at1805 = new Date(2026, 11, 13, 18, 5, 0).getTime();
+
+  const state = L.createInitialState(at1400);
+  const coffee = state.habits.find((h) => h.type === 'coffee')!;
+  assert.equal(coffee.startTime, '06:00');
+  assert.equal(coffee.targetTime, '18:00');
+
+  // Before 06:00 AM -> closed
+  assert.equal(L.evaluateHabit(coffee, at0530).phase, 'expired');
+  assert.equal(L.evaluateHabit(coffee, at0530).isOutsideWindow, true);
+  const tooEarly = L.logDailyCoffee(coffee, at0530);
+  assert.equal(tooEarly.ok, false);
+  if (!tooEarly.ok) assert.equal(tooEarly.reason, 'outside_window');
+
+  // At 06:00 AM -> open & active
+  assert.equal(L.evaluateHabit(coffee, at0600).phase, 'active');
+
+  // At 17:50 (10m before 18:00) -> warning
   assert.equal(L.evaluateHabit(coffee, at1750).phase, 'warning');
 
-  const first = L.logDailyCoffee(coffee, now + 1000);
+  // After 18:00 -> closed
+  assert.equal(L.evaluateHabit(coffee, at1805).phase, 'expired');
+  const tooLate = L.logDailyCoffee(coffee, at1805);
+  assert.equal(tooLate.ok, false);
+  if (!tooLate.ok) assert.equal(tooLate.reason, 'outside_window');
+
+  // Inside window -> succeeds once, blocks second cup
+  const first = L.logDailyCoffee(coffee, at1400);
   assert.equal(first.ok, true);
   assert.equal(first.habit.cupsToday, 1);
   assert.equal(first.habit.status, 'completed');
 
-  const second = L.logDailyCoffee(first.habit, now + 5000);
+  const second = L.logDailyCoffee(first.habit, at1400 + 5000);
   assert.equal(second.ok, false);
   if (!second.ok) assert.equal(second.reason, 'limit_reached');
 });

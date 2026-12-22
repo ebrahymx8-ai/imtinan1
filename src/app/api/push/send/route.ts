@@ -28,7 +28,7 @@ const SELF_REMINDER_MESSAGES: Record<SelfReminderType, { title: string; body: st
   },
   coffee: {
     title: '☕ اقتراب وقت انتهاء القهوة',
-    body: 'باقي 10 دقائق على انتهاء وقت شرب القهوة!'
+    body: 'باقي 10 دقائق على آخر موعد لشرب القهوة (6:00 م)!'
   },
   sleep: {
     title: '🌙 اقتراب موعد النوم',
