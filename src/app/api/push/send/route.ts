@@ -19,11 +19,29 @@ function cleanEnv(value?: string): string {
     .trim();
 }
 
+type SelfReminderType = 'water' | 'coffee' | 'sleep';
+
+const SELF_REMINDER_MESSAGES: Record<SelfReminderType, { title: string; body: string }> = {
+  water: {
+    title: '💧 تذكير بشرب الماء',
+    body: 'باقي 10 دقائق على انتهاء وقت كوب الماء الحالي!'
+  },
+  coffee: {
+    title: '☕ اقتراب وقت انتهاء القهوة',
+    body: 'باقي 10 دقائق على انتهاء وقت شرب القهوة!'
+  },
+  sleep: {
+    title: '🌙 اقتراب موعد النوم',
+    body: 'باقي 10 دقائق على موعد النوم!'
+  }
+};
+
 interface SendPushRequestBody {
   pin?: string;
   uid?: string;
   broadcast?: boolean;
   selfReminder?: boolean;
+  reminderType?: SelfReminderType;
   title?: string;
   body?: string;
   url?: string;
@@ -85,11 +103,17 @@ export async function POST(request: Request) {
       });
     }
 
+    const reminderKind: SelfReminderType =
+      reqBody.reminderType === 'coffee' || reqBody.reminderType === 'sleep'
+        ? reqBody.reminderType
+        : 'water';
+    const reminderContent = SELF_REMINDER_MESSAGES[reminderKind];
+
     const title = isSelfReminder
-      ? '💧 تذكير بشرب الماء'
+      ? reminderContent.title
       : (reqBody.title || '').trim() || 'تذكير لطيف من امتنان 🌸';
     const messageBody = isSelfReminder
-      ? 'باقي 10 دقائق على انتهاء وقت كوب الماء الحالي!'
+      ? reminderContent.body
       : (reqBody.body || '').trim() || 'لا تنسي متابعة عاداتكِ اليومية وإنجاز مهامكِ يا جميلة ✨';
     const targetUrl = isSelfReminder
       ? '/'

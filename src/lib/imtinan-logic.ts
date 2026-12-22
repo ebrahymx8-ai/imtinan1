@@ -45,15 +45,6 @@ export interface Habit {
   status: HabitStatus;
   completedAt?: number | null;
   warningNotified: boolean;
-  punishmentTriggered?: boolean;
-}
-
-export interface PunishmentRecord {
-  id: string;
-  habitId: string | null;
-  habitName: string;
-  text: string;
-  createdAt: number;
 }
 
 export interface LeaderNote {
@@ -70,7 +61,6 @@ export interface ActivityLogEntry {
   habitId?: string | null;
   habitName?: string | null;
   message: string;
-  punishmentText?: string | null;
   createdAtMs: number;
 }
 
@@ -82,9 +72,6 @@ export interface ImtinanState {
   version: number;
   lastActiveDate: string;
   habits: Habit[];
-  punishments: string[];
-  activePunishments: PunishmentRecord[];
-  coffeeBanUntil: number | null;
   leaderNotes: LeaderNote[];
   points: number;
   lastActivityText: string;
@@ -93,14 +80,13 @@ export interface ImtinanState {
 }
 
 export interface HabitEvaluation {
-  phase: 'idle' | 'active' | 'warning' | 'completed' | 'expired' | 'banned' | 'sleeping' | 'auto_complete';
+  phase: 'idle' | 'active' | 'warning' | 'completed' | 'expired' | 'sleeping' | 'auto_complete';
   stage?: SleepStage;
   remainingMs: number;
   elapsedMs?: number;
   progressRatio: number;
   isWarning: boolean;
   isExpired: boolean;
-  isBanned?: boolean;
   canCompleteNow?: boolean;
   unlockWindow?: number;
   goalReached?: boolean;
@@ -132,16 +118,8 @@ export interface HabitTemplate {
 
 export const STORAGE_KEY = 'imtinan_app_state_v2';
 export const TEN_MINUTES_MS = 10 * 60 * 1000;
-export const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
 export const WARNING_RATIO = 0.15;
 export const MIN_WARNING_MS = 5 * 1000;
-export const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
-
-export const DEFAULT_PUNISHMENTS: string[] = [
-  'عدم شرب القهوة لمدة 3 أيام ☕🚫',
-  'الشخص المفضل يختار لكِ تسريحة شعر للجامعة 💇‍♀️✨',
-  'الشخص المفضل يختار لكِ لبس تلبسينه للجامعة 👗👜'
-];
 
 export const CORE_HABIT_TEMPLATES: HabitTemplate[] = [
   {
@@ -279,8 +257,7 @@ export function createHabit(template: HabitTemplate, nowMs: number = Date.now())
       totalDurationMs: deadline.totalDurationMs,
       status: 'active',
       completedAt: null,
-      warningNotified: false,
-      punishmentTriggered: false
+      warningNotified: false
     };
   }
 
@@ -301,8 +278,7 @@ export function createHabit(template: HabitTemplate, nowMs: number = Date.now())
       totalDurationMs: totalMs,
       status: 'idle',
       completedAt: null,
-      warningNotified: false,
-      punishmentTriggered: false
+      warningNotified: false
     };
   }
 
@@ -329,8 +305,7 @@ export function createHabit(template: HabitTemplate, nowMs: number = Date.now())
       sleepGoalMs: Math.max(60 * 1000, durationToMs(minH, minM)),
       status: 'active',
       completedAt: null,
-      warningNotified: false,
-      punishmentTriggered: false
+      warningNotified: false
     };
   }
 
@@ -359,20 +334,16 @@ export function createHabit(template: HabitTemplate, nowMs: number = Date.now())
     totalDurationMs: sched.totalDurationMs,
     status: 'active',
     completedAt: null,
-    warningNotified: false,
-    punishmentTriggered: false
+    warningNotified: false
   };
 }
 
 export function createInitialState(nowMs: number = Date.now()): ImtinanState {
   const now = typeof nowMs === 'number' ? nowMs : Date.now();
   return {
-    version: 2,
+    version: 3,
     lastActiveDate: getLocalDateKey(now),
     habits: CORE_HABIT_TEMPLATES.map((tpl) => createHabit(tpl, now)),
-    punishments: DEFAULT_PUNISHMENTS.slice(),
-    activePunishments: [],
-    coffeeBanUntil: null,
     leaderNotes: [],
     points: 0,
     lastActivityText: 'بدء يوم جديد في امتنان ✨',
@@ -383,22 +354,9 @@ export function createInitialState(nowMs: number = Date.now()): ImtinanState {
   };
 }
 
-export function isCoffeeBanPunishment(text: string): boolean {
-  return typeof text === 'string' && text.includes('القهوة');
-}
-
-export function isCoffeeBanned(
-  state: Pick<ImtinanState, 'coffeeBanUntil'> | null | undefined,
-  nowMs: number = Date.now()
-): boolean {
-  const now = typeof nowMs === 'number' ? nowMs : Date.now();
-  return Boolean(state && state.coffeeBanUntil && now < state.coffeeBanUntil);
-}
-
 export function evaluateHabit(
   habit: Habit,
-  nowMs: number = Date.now(),
-  state?: Pick<ImtinanState, 'coffeeBanUntil'> | null
+  nowMs: number = Date.now()
 ): HabitEvaluation {
   const now = typeof nowMs === 'number' ? nowMs : Date.now();
 
@@ -427,17 +385,6 @@ export function evaluateHabit(
   }
 
   if (habit.type === 'coffee') {
-    if (isCoffeeBanned(state, now)) {
-      const banRemainingMs = Math.max(0, (state?.coffeeBanUntil ?? now) - now);
-      return {
-        phase: 'banned',
-        remainingMs: banRemainingMs,
-        progressRatio: 0,
-        isWarning: false,
-        isExpired: false,
-        isBanned: true
-      };
-    }
     if (habit.status === 'completed' || (habit.cupsToday ?? 0) >= 1) {
       return {
         phase: 'completed',
@@ -580,6 +527,7 @@ export function evaluateHabit(
       };
     }
 
+    // Stage A: Bedtime countdown (warns at 10 minutes before bedtime)
     const remainingMs = Math.max(0, (habit.targetTimestamp ?? now) - now);
     if (remainingMs === 0) {
       return {
@@ -592,7 +540,7 @@ export function evaluateHabit(
       };
     }
     const total = Math.max(1000, habit.totalDurationMs);
-    const thresholdMs = getWarningThresholdMs(total, FIFTEEN_MINUTES_MS);
+    const thresholdMs = getWarningThresholdMs(total, TEN_MINUTES_MS);
     const isWarning = remainingMs <= thresholdMs;
     return {
       phase: isWarning ? 'warning' : 'active',
@@ -661,14 +609,10 @@ export function resetWaterCycle(habit: Habit, nowMs: number = Date.now()): Habit
 }
 
 export function logDailyCoffee(
-  state: Pick<ImtinanState, 'coffeeBanUntil'>,
   habit: Habit,
   nowMs: number = Date.now()
-): { ok: true; habit: Habit } | { ok: false; reason: 'banned' | 'limit_reached'; habit: Habit } {
+): { ok: true; habit: Habit } | { ok: false; reason: 'limit_reached'; habit: Habit } {
   const now = typeof nowMs === 'number' ? nowMs : Date.now();
-  if (isCoffeeBanned(state, now)) {
-    return { ok: false, reason: 'banned', habit };
-  }
   if ((habit.cupsToday || 0) >= 1 || habit.status === 'completed') {
     return { ok: false, reason: 'limit_reached', habit };
   }
@@ -694,8 +638,7 @@ export function startStudySession(habit: Habit, nowMs: number = Date.now()): Hab
     totalDurationMs: totalMs,
     status: 'active',
     completedAt: null,
-    warningNotified: false,
-    punishmentTriggered: false
+    warningNotified: false
   };
 }
 
@@ -713,8 +656,7 @@ export function completeStudySession(habit: Habit, nowMs: number = Date.now()): 
 export function abortStudySession(habit: Habit): Habit {
   return {
     ...habit,
-    status: 'expired',
-    punishmentTriggered: true
+    status: 'expired'
   };
 }
 
@@ -728,8 +670,7 @@ export function startSleepDuration(habit: Habit, nowMs: number = Date.now()): Ha
     sleepStartedAt: now,
     sleepGoalMs: goalMs,
     sleepGoalTimestamp: now + goalMs,
-    warningNotified: false,
-    punishmentTriggered: false
+    warningNotified: false
   };
 }
 
@@ -748,8 +689,7 @@ export function failSleepEarly(habit: Habit): Habit {
   return {
     ...habit,
     stage: 'expired',
-    status: 'expired',
-    punishmentTriggered: true
+    status: 'expired'
   };
 }
 
@@ -778,8 +718,7 @@ export function resetHabitCycle(habit: Habit, nowMs: number = Date.now()): Habit
       cupsToday: 0,
       status: 'active',
       completedAt: null,
-      warningNotified: false,
-      punishmentTriggered: false
+      warningNotified: false
     };
   }
   if (habit.type === 'study') {
@@ -791,8 +730,7 @@ export function resetHabitCycle(habit: Habit, nowMs: number = Date.now()): Habit
       totalDurationMs: totalMs,
       status: 'idle',
       completedAt: null,
-      warningNotified: false,
-      punishmentTriggered: false
+      warningNotified: false
     };
   }
   if (habit.type === 'sleep') {
@@ -809,8 +747,7 @@ export function resetHabitCycle(habit: Habit, nowMs: number = Date.now()): Habit
       sleepGoalTimestamp: null,
       sleepGoalMs: goalMs,
       completedAt: null,
-      warningNotified: false,
-      punishmentTriggered: false
+      warningNotified: false
     };
   }
 
@@ -830,8 +767,7 @@ export function resetHabitCycle(habit: Habit, nowMs: number = Date.now()): Habit
     totalDurationMs: sched.totalDurationMs,
     status: 'active',
     completedAt: null,
-    warningNotified: false,
-    punishmentTriggered: false
+    warningNotified: false
   };
 }
 
@@ -863,16 +799,9 @@ export function getDailyProgress(habits: Habit[] | null | undefined): DailyProgr
 export function applyDailyRollover(state: ImtinanState, nowMs: number = Date.now()): ImtinanState {
   const now = typeof nowMs === 'number' ? nowMs : Date.now();
   const today = getLocalDateKey(now);
-  let nextCoffeeBanUntil = state.coffeeBanUntil || null;
-  if (nextCoffeeBanUntil && now >= nextCoffeeBanUntil) {
-    nextCoffeeBanUntil = null;
-  }
 
-  if (state.lastActiveDate === today && nextCoffeeBanUntil === (state.coffeeBanUntil || null)) {
-    return state;
-  }
   if (state.lastActiveDate === today) {
-    return { ...state, coffeeBanUntil: nextCoffeeBanUntil };
+    return state;
   }
 
   const updatedHabits = state.habits.map((habit) => {
@@ -894,7 +823,6 @@ export function applyDailyRollover(state: ImtinanState, nowMs: number = Date.now
   return {
     ...state,
     lastActiveDate: today,
-    coffeeBanUntil: nextCoffeeBanUntil,
     habits: updatedHabits
   };
 }
@@ -954,16 +882,6 @@ export function formatDurationLabel(hours?: number, minutes?: number): string {
   return parts.length ? parts.join(' و ') : 'دقيقة واحدة';
 }
 
-export function formatBanRemaining(ms: number): string {
-  const totalSec = Math.max(0, Math.ceil(ms / 1000));
-  const days = Math.floor(totalSec / 86400);
-  const hours = Math.floor((totalSec % 86400) / 3600);
-  const minutes = Math.floor((totalSec % 3600) / 60);
-  const seconds = totalSec % 60;
-  const hms = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-  return days > 0 ? `${days} يوم • ${hms}` : hms;
-}
-
 export function formatRelativeTimeAr(timestampMs?: number | null, nowMs: number = Date.now()): string {
   if (!timestampMs) return 'لا يوجد نشاط بعد';
   const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
@@ -975,59 +893,13 @@ export function formatRelativeTimeAr(timestampMs?: number | null, nowMs: number 
   return formatClockTime(timestampMs);
 }
 
-export function pickRandomPunishment(
-  punishments: string[],
-  randomFn: () => number = Math.random
-): { index: number; text: string } {
-  const pool = Array.isArray(punishments) && punishments.length > 0 ? punishments : DEFAULT_PUNISHMENTS;
-  const index = Math.floor(randomFn() * pool.length) % pool.length;
-  return { index, text: pool[index] };
-}
-
-export function applyPunishmentRecord(
-  state: ImtinanState,
-  habitName: string,
-  habitId: string | null,
-  punishmentText: string,
-  nowMs: number = Date.now()
-): ImtinanState {
-  const now = typeof nowMs === 'number' ? nowMs : Date.now();
-  const entry: PunishmentRecord = {
-    id: 'pun_' + now + '_' + Math.random().toString(36).slice(2, 6),
-    habitId,
-    habitName,
-    text: punishmentText,
-    createdAt: now
-  };
-  const banUntil = isCoffeeBanPunishment(punishmentText)
-    ? Math.max(state.coffeeBanUntil || 0, now + THREE_DAYS_MS)
-    : state.coffeeBanUntil || null;
-
-  return {
-    ...state,
-    activePunishments: [entry, ...(state.activePunishments || [])],
-    coffeeBanUntil: banUntil,
-    lastActivityText: `تطبيق عقوبة (${habitName}): ${punishmentText}`,
-    lastActivityAt: now
-  };
-}
-
-export function clearActivePunishment(state: ImtinanState, punishmentId: string): ImtinanState {
-  const remaining = (state.activePunishments || []).filter((p) => p.id !== punishmentId);
-  const stillHasCoffeeBan = remaining.some((p) => isCoffeeBanPunishment(p.text));
-  return {
-    ...state,
-    activePunishments: remaining,
-    coffeeBanUntil: stillHasCoffeeBan ? state.coffeeBanUntil : null
-  };
-}
-
-export function clearAllActivePunishments(state: ImtinanState): ImtinanState {
-  return {
-    ...state,
-    activePunishments: [],
-    coffeeBanUntil: null
-  };
+function sanitizeHabit(habit: Habit): Habit {
+  const clean: Habit = { ...habit };
+  // Strip legacy punishment flag if present in old Firestore/localStorage documents
+  if ('punishmentTriggered' in clean) {
+    delete (clean as unknown as Record<string, unknown>).punishmentTriggered;
+  }
+  return clean;
 }
 
 export function normalizeState(raw: Partial<ImtinanState> | null | undefined, nowMs: number = Date.now()): ImtinanState {
@@ -1036,15 +908,9 @@ export function normalizeState(raw: Partial<ImtinanState> | null | undefined, no
     return createInitialState(now);
   }
   const hydrated: ImtinanState = {
-    version: 2,
+    version: 3,
     lastActiveDate: raw.lastActiveDate || getLocalDateKey(now),
-    habits: raw.habits,
-    punishments:
-      Array.isArray(raw.punishments) && raw.punishments.length > 0
-        ? raw.punishments
-        : DEFAULT_PUNISHMENTS.slice(),
-    activePunishments: Array.isArray(raw.activePunishments) ? raw.activePunishments : [],
-    coffeeBanUntil: raw.coffeeBanUntil ?? null,
+    habits: raw.habits.map(sanitizeHabit),
     leaderNotes: Array.isArray(raw.leaderNotes) ? raw.leaderNotes : [],
     points: typeof raw.points === 'number' && Number.isFinite(raw.points) ? Math.max(0, raw.points) : 0,
     lastActivityText: raw.lastActivityText || 'متصل في امتنان ✨',

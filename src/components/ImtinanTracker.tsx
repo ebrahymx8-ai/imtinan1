@@ -18,11 +18,9 @@ import {
   subscribeUserToWebPush
 } from '@/lib/push-client';
 import {
-  DEFAULT_PUNISHMENTS,
+  TEN_MINUTES_MS,
   abortStudySession,
   applyDailyRollover,
-  applyPunishmentRecord,
-  clearActivePunishment,
   completeSleepGoal,
   completeStudySession,
   completeWaterCup,
@@ -30,7 +28,6 @@ import {
   createHabit,
   evaluateHabit,
   failSleepEarly,
-  formatBanRemaining,
   formatClockTime,
   formatCountdown,
   formatDurationFromMs,
@@ -42,7 +39,6 @@ import {
   loadLocalState,
   logDailyCoffee,
   markHabitDone,
-  pickRandomPunishment,
   resetHabitCycle,
   resetWaterCycle,
   saveLocalState,
@@ -51,6 +47,7 @@ import {
   updateHabitSchedule,
   type ActivityLogEntry,
   type Habit,
+  type HabitEvaluation,
   type HabitIconKey,
   type ImtinanState
 } from '@/lib/imtinan-logic';
@@ -62,6 +59,17 @@ import {
   upsertDirectMemberProfile,
   type LocalMemberIdentity
 } from '@/lib/firestore-sync';
+
+type PreExpiryReminderType = 'water' | 'coffee' | 'sleep';
+
+interface PreExpiryReminderSpec {
+  type: PreExpiryReminderType;
+  habitId: string;
+  cycleKey: string;
+  title: string;
+  body: string;
+  tag: string;
+}
 
 interface ToastItem {
   id: string;
@@ -76,11 +84,59 @@ interface ConfirmWarningState {
   onConfirm: () => void;
 }
 
-interface PunishmentJob {
-  isPreview: boolean;
-  habitId: string | null;
-  habitName: string;
-  reasonText: string;
+function getReminderStorageKey(uid: string, type: PreExpiryReminderType): string {
+  return `imtinan_pre_expiry_warn_${uid}_${type}`;
+}
+
+function buildPreExpiryReminderSpec(
+  habit: Habit,
+  ev: HabitEvaluation,
+  dateKey: string
+): PreExpiryReminderSpec | null {
+  if (ev.remainingMs <= 0) return null;
+
+  const isWithinTenMin =
+    (habit.totalDurationMs > TEN_MINUTES_MS && ev.remainingMs <= TEN_MINUTES_MS) ||
+    ev.phase === 'warning';
+  if (!isWithinTenMin) return null;
+
+  if (habit.type === 'water') {
+    const cycleKey = `water_${habit.cupsToday || 0}_${habit.targetTimestamp || 0}`;
+    return {
+      type: 'water',
+      habitId: habit.id,
+      cycleKey,
+      title: '💧 تذكير بشرب الماء',
+      body: 'باقي 10 دقائق على انتهاء وقت كوب الماء الحالي!',
+      tag: `imtinan-water-10m-${habit.targetTimestamp || dateKey}`
+    };
+  }
+
+  if (habit.type === 'coffee' && habit.status === 'active' && (habit.cupsToday || 0) < 1) {
+    const cycleKey = `coffee_${dateKey}_${habit.targetTime || '18:00'}_${habit.targetTimestamp || 0}`;
+    return {
+      type: 'coffee',
+      habitId: habit.id,
+      cycleKey,
+      title: '☕ اقتراب وقت انتهاء القهوة',
+      body: 'باقي 10 دقائق على انتهاء وقت شرب القهوة!',
+      tag: `imtinan-coffee-10m-${habit.targetTimestamp || dateKey}`
+    };
+  }
+
+  if (habit.type === 'sleep' && habit.stage === 'bedtime' && habit.status === 'active') {
+    const cycleKey = `sleep_${dateKey}_${habit.targetTime || '01:30'}_${habit.targetTimestamp || 0}`;
+    return {
+      type: 'sleep',
+      habitId: habit.id,
+      cycleKey,
+      title: '🌙 اقتراب موعد النوم',
+      body: 'باقي 10 دقائق على موعد النوم!',
+      tag: `imtinan-sleep-10m-${habit.targetTimestamp || dateKey}`
+    };
+  }
+
+  return null;
 }
 
 export function ImtinanTracker({
@@ -147,26 +203,15 @@ export function ImtinanTracker({
   const [newHabitHours, setNewHabitHours] = useState(0);
   const [newHabitMinutes, setNewHabitMinutes] = useState(30);
 
-  // Punishments Drawer Form State
-  const [newPunishmentText, setNewPunishmentText] = useState('');
-  const [editingPunishmentIdx, setEditingPunishmentIdx] = useState<number | null>(null);
-  const [editingPunishmentVal, setEditingPunishmentVal] = useState('');
-
-  // Punishment Roulette Modal State
-  const punishmentQueueRef = useRef<PunishmentJob[]>([]);
-  const [activePunishmentJob, setActivePunishmentJob] = useState<PunishmentJob | null>(null);
-  const activePunishmentJobRef = useRef<PunishmentJob | null>(null);
-  activePunishmentJobRef.current = activePunishmentJob;
-  const [rouletteText, setRouletteText] = useState('جاري اختيار العقوبة...');
-  const [rouletteSpinning, setRouletteSpinning] = useState(false);
-  const [rouletteResult, setRouletteResult] = useState<string | null>(null);
-  const rouletteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   const confettiCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const lastLocalWriteAtRef = useRef<number>(0);
   const sleepCelebratedRef = useRef<boolean>(false);
-  const lastWaterWarnCycleRef = useRef<string | null>(null);
+  const sentReminderCycleRef = useRef<Record<PreExpiryReminderType, string | null>>({
+    water: null,
+    coffee: null,
+    sleep: null
+  });
   const pushSubscribedRef = useRef<boolean>(false);
   pushSubscribedRef.current = pushSubscribed;
 
@@ -189,7 +234,7 @@ export function ImtinanTracker({
     }
   }, [member.accessCode, showToast]);
 
-  const playSoftChime = useCallback((type: 'warning' | 'celebrate' | 'punish' | 'test') => {
+  const playSoftChime = useCallback((type: 'warning' | 'celebrate' | 'test') => {
     if (!stateRef.current.settings.soundEnabled && type !== 'test') return;
     if (typeof window === 'undefined') return;
     const AudioCtx =
@@ -209,9 +254,7 @@ export function ImtinanTracker({
     const notes =
       type === 'celebrate'
         ? [523.25, 659.25, 783.99, 1046.5]
-        : type === 'punish'
-          ? [440, 392, 349.23]
-          : [587.33, 783.99, 880];
+        : [587.33, 783.99, 880];
 
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
@@ -378,7 +421,6 @@ export function ImtinanTracker({
     let cancelled = false;
     setSyncStatus('syncing');
 
-    // Immediately attempt profile + state sync on page load
     (async () => {
       try {
         await upsertDirectMemberProfile(member);
@@ -429,7 +471,6 @@ export function ImtinanTracker({
           return;
         }
 
-        // Apply remote state if it is newer than our last local write (e.g., another tab or Leader action)
         if (remoteUpdatedAtMs >= lastLocalWriteAtRef.current - 300) {
           stateRef.current = remoteState;
           setState(remoteState);
@@ -479,7 +520,6 @@ export function ImtinanTracker({
       getExistingPushSubscription().then((existingSub) => {
         if (existingSub) {
           setPushSubscribed(true);
-          // Ensure Firestore has this device's push subscription under users/{uid}/pushSubscriptions
           fetch('/api/push/subscribe', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -559,160 +599,106 @@ export function ImtinanTracker({
     []
   );
 
-  const sendWaterTenMinuteReminder = useCallback(
-    (habit: Habit) => {
-      const title = '💧 تذكير بشرب الماء';
-      const body = 'باقي 10 دقائق على انتهاء وقت كوب الماء الحالي!';
-      const tag = `imtinan-water-10m-${habit.targetTimestamp || Date.now()}`;
+  const clearPreExpiryReminderFlag = useCallback(
+    (type: PreExpiryReminderType | 'ALL') => {
+      const types: PreExpiryReminderType[] =
+        type === 'ALL' ? ['water', 'coffee', 'sleep'] : [type];
+      types.forEach((t) => {
+        sentReminderCycleRef.current[t] = null;
+        if (typeof window !== 'undefined' && uid) {
+          try {
+            window.localStorage.removeItem(getReminderStorageKey(uid, t));
+          } catch {
+            // Ignore storage errors
+          }
+        }
+      });
+    },
+    [uid]
+  );
 
-      // 1. Clear in-app alert (Toast + warning banner + soft sound)
-      setDismissedBannerIds((prev) => prev.filter((id) => id !== habit.id));
-      showToast(`${title} — ${body}`);
+  const dispatchPreExpiryReminder = useCallback(
+    (spec: PreExpiryReminderSpec) => {
+      // 1. In-app warning banner + Toast + soft chime
+      setDismissedBannerIds((prev) => prev.filter((id) => id !== spec.habitId));
+      showToast(`${spec.title} — ${spec.body}`);
       playSoftChime('warning');
 
-      // 2. Device notification via Web Push (/api/push/send) with ServiceWorkerRegistration.showNotification fallback
+      // 2. Device notification via Web Push (/api/push/send) with SW/Browser fallback
       if (pushSubscribedRef.current && uid) {
         void fetch('/api/push/send', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             selfReminder: true,
+            reminderType: spec.type,
             uid,
-            title,
-            body,
+            title: spec.title,
+            body: spec.body,
             url: '/',
-            tag
+            tag: spec.tag
           })
         })
           .then(async (res) => {
             const data = (await res.json().catch(() => ({}))) as { ok?: boolean; sent?: number };
             if (!res.ok || !data.ok || !data.sent) {
-              await showLocalSwOrBrowserNotification(title, body, tag);
+              await showLocalSwOrBrowserNotification(spec.title, spec.body, spec.tag);
             }
           })
           .catch(() => {
-            void showLocalSwOrBrowserNotification(title, body, tag);
+            void showLocalSwOrBrowserNotification(spec.title, spec.body, spec.tag);
           });
       } else {
-        void showLocalSwOrBrowserNotification(title, body, tag);
+        void showLocalSwOrBrowserNotification(spec.title, spec.body, spec.tag);
       }
     },
     [playSoftChime, showLocalSwOrBrowserNotification, showToast, uid]
   );
 
-  const clearWaterWarningFlag = useCallback(() => {
-    lastWaterWarnCycleRef.current = null;
-    if (typeof window !== 'undefined' && uid) {
-      try {
-        window.localStorage.removeItem(`imtinan_water_warn_sent_${uid}`);
-      } catch {
-        // Ignore storage errors
-      }
-    }
-  }, [uid]);
+  /**
+   * Unified 10-minute pre-expiry reminder monitor for Water, Coffee, and Sleep (Stage A).
+   * Fires strictly ONCE per cycle using Ref + localStorage deduplication.
+   */
+  const checkPreExpiryReminders = useCallback(
+    (habit: Habit, ev: HabitEvaluation, dateKey: string): boolean => {
+      const spec = buildPreExpiryReminderSpec(habit, ev, dateKey);
+      if (!spec) return false;
+      if (habit.warningNotified) return false;
 
-  const sendBrowserWarningNotification = useCallback(
+      let alreadySent = sentReminderCycleRef.current[spec.type] === spec.cycleKey;
+      if (!alreadySent && typeof window !== 'undefined' && uid) {
+        try {
+          alreadySent =
+            window.localStorage.getItem(getReminderStorageKey(uid, spec.type)) === spec.cycleKey;
+        } catch {
+          // Ignore storage errors
+        }
+      }
+
+      if (!alreadySent) {
+        sentReminderCycleRef.current[spec.type] = spec.cycleKey;
+        if (typeof window !== 'undefined' && uid) {
+          try {
+            window.localStorage.setItem(getReminderStorageKey(uid, spec.type), spec.cycleKey);
+          } catch {
+            // Ignore storage errors
+          }
+        }
+        dispatchPreExpiryReminder(spec);
+      }
+
+      return true;
+    },
+    [dispatchPreExpiryReminder, uid]
+  );
+
+  const sendCustomHabitWarning = useCallback(
     (habit: Habit) => {
-      const body =
-        habit.type === 'sleep'
-          ? `تنبيه من امتنان: اقترب موعد النوم ${formatTimeString(habit.targetTime || '01:30')}!`
-          : `تنبيه من امتنان: اقترب وقت ${habit.name} من الانتهاء!`;
+      const body = `تنبيه من امتنان: اقترب وقت ${habit.name} من الانتهاء!`;
       void showLocalSwOrBrowserNotification('تنبيه من امتنان 🌸', body, `imtinan-warn-${habit.id}`);
     },
     [showLocalSwOrBrowserNotification]
   );
-
-  // Punishment Roulette Runner
-  const startNextPunishmentModal = useCallback(() => {
-    if (rouletteTimerRef.current) {
-      clearTimeout(rouletteTimerRef.current);
-      rouletteTimerRef.current = null;
-    }
-    const nextJob = punishmentQueueRef.current.shift() || null;
-    if (!nextJob) {
-      setActivePunishmentJob(null);
-      setRouletteSpinning(false);
-      setRouletteResult(null);
-      return;
-    }
-
-    setActivePunishmentJob(nextJob);
-    setRouletteSpinning(true);
-    setRouletteResult(null);
-    playSoftChime('punish');
-
-    const pool =
-      stateRef.current.punishments.length > 0
-        ? stateRef.current.punishments
-        : DEFAULT_PUNISHMENTS;
-    const chosen = pickRandomPunishment(pool);
-
-    let step = 0;
-    const totalSteps = 16;
-    let delay = 65;
-
-    function spinStep() {
-      setRouletteText(pool[step % pool.length]);
-      step += 1;
-      if (step < totalSteps) {
-        delay = Math.round(delay * 1.13);
-        rouletteTimerRef.current = setTimeout(spinStep, delay);
-      } else {
-        setRouletteSpinning(false);
-        setRouletteText(chosen.text);
-        setRouletteResult(chosen.text);
-
-        if (!nextJob!.isPreview) {
-          const applied = applyPunishmentRecord(
-            stateRef.current,
-            nextJob!.habitName,
-            nextJob!.habitId,
-            chosen.text,
-            Date.now()
-          );
-          commitState(applied, {
-            action: 'punishment_applied',
-            habitId: nextJob!.habitId,
-            habitName: nextJob!.habitName,
-            punishmentText: chosen.text,
-            message: `تم تطبيق عقوبة (${nextJob!.habitName}): ${chosen.text}`
-          });
-          notifyLeader(
-            '⚠️ عقوبة جديدة',
-            `${memberName} أخذ عقوبة: ${chosen.text}`
-          );
-        }
-      }
-    }
-
-    spinStep();
-  }, [commitState, memberName, playSoftChime]);
-
-  const enqueuePunishment = useCallback(
-    (habit: Habit, reasonText: string) => {
-      punishmentQueueRef.current.push({
-        isPreview: false,
-        habitId: habit.id,
-        habitName: habit.name,
-        reasonText
-      });
-      if (!activePunishmentJobRef.current) {
-        startNextPunishmentModal();
-      }
-    },
-    [startNextPunishmentModal]
-  );
-
-  const openPreviewPunishment = useCallback(() => {
-    if (activePunishmentJob) return;
-    punishmentQueueRef.current.unshift({
-      isPreview: true,
-      habitId: null,
-      habitName: 'تجربة العجلة',
-      reasonText: 'وضع التجربة — تدوير عشوائي لاختبار العقوبات'
-    });
-    startNextPunishmentModal();
-  }, [activePunishmentJob, startNextPunishmentModal]);
 
   const notifyLeaderHabitCompleted = useCallback(
     (habitName: string, details?: string) => {
@@ -725,7 +711,7 @@ export function ImtinanTracker({
     [memberName]
   );
 
-  // Live 1-second tick loop for countdowns, auto-complete, warnings, expiry & rollover
+  // Live 500ms tick loop for countdowns, auto-complete, unified 10m reminders, expiry & rollover
   useEffect(() => {
     const runTick = () => {
       const currentNow = Date.now();
@@ -735,6 +721,7 @@ export function ImtinanTracker({
       const rolled = applyDailyRollover(current, currentNow);
       if (rolled !== current) {
         setDismissedBannerIds([]);
+        clearPreExpiryReminderFlag('ALL');
         commitState(rolled, {
           action: 'daily_rollover',
           message: 'انتقال تلقائي ليوم جديد ✨'
@@ -742,12 +729,13 @@ export function ImtinanTracker({
         return;
       }
 
+      const dateKey = current.lastActiveDate || getLocalDateKey(currentNow);
       let mutated = false;
       let pointsEarned = 0;
       let logToWrite: Omit<ActivityLogEntry, 'createdAtMs'> | undefined;
-      const newlyExpired: Array<{ habit: Habit; reason: string }> = [];
+
       const nextHabits = current.habits.map((habit) => {
-        const ev = evaluateHabit(habit, currentNow, current);
+        const ev = evaluateHabit(habit, currentNow);
 
         // Study auto-complete when full hour ends
         if (habit.type === 'study' && ev.phase === 'auto_complete') {
@@ -773,39 +761,38 @@ export function ImtinanTracker({
           playSoftChime('celebrate');
         }
 
-        // Water expiry -> restart hourly cycle & apply punishment
+        // Water expiry -> restart hourly cycle cleanly (no punishment)
         if (habit.type === 'water' && ev.phase === 'expired') {
           mutated = true;
-          clearWaterWarningFlag();
+          clearPreExpiryReminderFlag('water');
           const restarted = resetWaterCycle(habit, currentNow);
           logToWrite = {
             action: 'habit_expired',
             habitId: habit.id,
             habitName: habit.name,
-            message: 'انتهت ساعة الماء دون تسجيل كوب! ⏰'
+            message: 'انتهت ساعة الماء وبدأت دورة جديدة ⏰'
           };
-          newlyExpired.push({
-            habit: restarted,
-            reason: 'انتهت ساعة الماء دون تسجيل كوب!'
-          });
+          showToast('انتهت ساعة الماء الحالية — بدأت ساعة جديدة لكوبكِ القادم 💧');
           return restarted;
         }
 
-        // Coffee, Sleep Stage A, Custom expiry
+        // Coffee, Sleep Stage A, Custom expiry -> simple late/expired status (no punishment)
         if (ev.phase === 'expired' && habit.status !== 'expired') {
           mutated = true;
+          if (habit.type === 'coffee' || habit.type === 'sleep') {
+            clearPreExpiryReminderFlag(habit.type);
+          }
           const reason =
             habit.type === 'sleep'
-              ? `تجاوزتِ موعد النوم (${formatTimeString(habit.targetTime || '01:30')}) دون بدء النوم!`
+              ? `تجاوزتِ موعد النوم (${formatTimeString(habit.targetTime || '01:30')}) ⏰`
               : habit.type === 'coffee'
-                ? `انتهى الموعد اليومي للقهوة (${formatTimeString(habit.targetTime || '18:00')}) دون تسجيل!`
-                : `انتهى وقت "${habit.name}" قبل إتمامه!`;
+                ? `انتهى موعد القهوة اليومي (${formatTimeString(habit.targetTime || '18:00')}) ⏰`
+                : `انتهى وقت "${habit.name}" ⏰`;
 
           const expiredHabit: Habit = {
             ...habit,
             status: 'expired',
-            stage: habit.type === 'sleep' ? 'expired' : habit.stage,
-            punishmentTriggered: true
+            stage: habit.type === 'sleep' ? 'expired' : habit.stage
           };
           logToWrite = {
             action: 'habit_expired',
@@ -813,51 +800,24 @@ export function ImtinanTracker({
             habitName: habit.name,
             message: reason
           };
-          newlyExpired.push({ habit: expiredHabit, reason });
           return expiredHabit;
         }
 
-        // Water 10-minute reminder: fire strictly ONCE per cup/cycle when <= 10 minutes remain (and > 0)
-        if (habit.type === 'water' && ev.remainingMs > 0) {
-          const tenMinMs = 10 * 60 * 1000;
-          const withinTenMin =
-            (habit.totalDurationMs > tenMinMs && ev.remainingMs <= tenMinMs) ||
-            ev.phase === 'warning';
-
-          if (withinTenMin && !habit.warningNotified) {
-            const cycleKey = `${habit.cupsToday || 0}_${habit.targetTimestamp || 0}`;
-            let alreadySentForCycle = lastWaterWarnCycleRef.current === cycleKey;
-            if (!alreadySentForCycle && typeof window !== 'undefined' && uid) {
-              try {
-                alreadySentForCycle =
-                  window.localStorage.getItem(`imtinan_water_warn_sent_${uid}`) === cycleKey;
-              } catch {
-                // Ignore storage errors
-              }
-            }
-
-            if (!alreadySentForCycle) {
-              lastWaterWarnCycleRef.current = cycleKey;
-              if (typeof window !== 'undefined' && uid) {
-                try {
-                  window.localStorage.setItem(`imtinan_water_warn_sent_${uid}`, cycleKey);
-                } catch {
-                  // Ignore storage errors
-                }
-              }
-              sendWaterTenMinuteReminder(habit);
-            }
-
+        // Unified 10-minute pre-expiry reminders for Water, Coffee, and Sleep
+        if (habit.type === 'water' || habit.type === 'coffee' || habit.type === 'sleep') {
+          const triggered = checkPreExpiryReminders(habit, ev, dateKey);
+          if (triggered) {
             mutated = true;
             return { ...habit, warningNotified: true };
           }
+          return habit;
         }
 
-        // Warning notification trigger (non-water habits)
-        if (habit.type !== 'water' && ev.phase === 'warning' && !habit.warningNotified) {
+        // Custom habit warning
+        if (ev.phase === 'warning' && !habit.warningNotified) {
           mutated = true;
           setDismissedBannerIds((prev) => prev.filter((id) => id !== habit.id));
-          sendBrowserWarningNotification(habit);
+          sendCustomHabitWarning(habit);
           playSoftChime('warning');
           return { ...habit, warningNotified: true };
         }
@@ -871,9 +831,6 @@ export function ImtinanTracker({
           logToWrite
         );
       }
-      newlyExpired.forEach((item) => {
-        enqueuePunishment(item.habit, item.reason);
-      });
     };
 
     const intervalId = setInterval(runTick, 500);
@@ -886,16 +843,14 @@ export function ImtinanTracker({
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [
-    clearWaterWarningFlag,
+    checkPreExpiryReminders,
+    clearPreExpiryReminderFlag,
     commitState,
-    enqueuePunishment,
     launchConfetti,
     notifyLeaderHabitCompleted,
     playSoftChime,
-    sendBrowserWarningNotification,
-    sendWaterTenMinuteReminder,
-    showToast,
-    uid
+    sendCustomHabitWarning,
+    showToast
   ]);
 
   // Habit Card Actions
@@ -925,7 +880,7 @@ export function ImtinanTracker({
       };
 
       if (action === 'water-cup') {
-        clearWaterWarningFlag();
+        clearPreExpiryReminderFlag('water');
         const updated = completeWaterCup(habit, currentNow);
         const goal = updated.dailyGoal || 8;
         replaceHabit(
@@ -950,15 +905,12 @@ export function ImtinanTracker({
       }
 
       if (action === 'coffee-done') {
-        const res = logDailyCoffee(current, habit, currentNow);
+        const res = logDailyCoffee(habit, currentNow);
         if (!res.ok) {
-          showToast(
-            res.reason === 'banned'
-              ? 'القهوة ممنوعة حالياً بسبب عقوبة الـ 3 أيام ☕🚫'
-              : 'تنبيه: يُسمح بكوب قهوة واحد فقط في اليوم! ☕'
-          );
+          showToast('تنبيه: يُسمح بكوب قهوة واحد فقط في اليوم! ☕');
           return;
         }
+        clearPreExpiryReminderFlag('coffee');
         replaceHabit(
           res.habit,
           {
@@ -977,12 +929,7 @@ export function ImtinanTracker({
       }
 
       if (action === 'coffee-extra-warn') {
-        showToast('تنبيه: يُسمح بكوب قهوة واحد فقط في اليوم! تم أخذ جرعتكِ اليومية ☕🚫');
-        return;
-      }
-
-      if (action === 'coffee-banned') {
-        showToast('تذكير: لديكِ عقوبة نشطة بمنع شرب القهوة لمدة 3 أيام ☕🚫');
+        showToast('تنبيه: يُسمح بكوب قهوة واحد فقط في اليوم! تم أخذ جرعتكِ اليومية ☕');
         return;
       }
 
@@ -1000,7 +947,7 @@ export function ImtinanTracker({
       }
 
       if (action === 'study-done') {
-        const ev = evaluateHabit(habit, currentNow, current);
+        const ev = evaluateHabit(habit, currentNow);
         if (!ev.canCompleteNow) {
           showToast('لا يمكن إتمام المذاكرة قبل انتهاء الوقت الكامل 🔒');
           return;
@@ -1025,10 +972,10 @@ export function ImtinanTracker({
 
       if (action === 'study-abort') {
         setConfirmWarning({
-          title: 'تحذير صارم: إيقاف المذاكرة ⚠️',
-          body: 'إيقاف جلسة المذاكرة قبل انتهاء الوقت الكامل غير مسموح وسيُفعّل عقوبة عشوائية فوراً! هل أنتِ متأكدة من الإيقاف المبكر؟',
+          title: 'تنبيه: إيقاف جلسة المذاكرة مبكراً ⚠️',
+          body: 'لم يكتمل وقت جلسة المذاكرة بعد. هل أنتِ متأكدة من رغبتكِ في إيقاف الجلسة الآن؟',
           stayLabel: 'العودة للمذاكرة 💪',
-          proceedLabel: 'إيقاف الجلسة وتقبّل العقوبة',
+          proceedLabel: 'تأكيد إيقاف الجلسة',
           onConfirm: () => {
             const aborted = abortStudySession(habit);
             replaceHabit(aborted, {
@@ -1037,7 +984,7 @@ export function ImtinanTracker({
               habitName: habit.name,
               message: 'أوقفت جلسة المذاكرة قبل انتهاء الوقت الكامل ⚠️'
             });
-            enqueuePunishment(aborted, 'تم إيقاف جلسة المذاكرة قبل انتهاء الوقت الكامل!');
+            showToast('تم إيقاف جلسة المذاكرة — يمكنكِ بدء جلسة جديدة في أي وقت 📚');
           }
         });
         return;
@@ -1045,6 +992,7 @@ export function ImtinanTracker({
 
       if (action === 'sleep-start') {
         sleepCelebratedRef.current = false;
+        clearPreExpiryReminderFlag('sleep');
         const sleeping = startSleepDuration(habit, currentNow);
         replaceHabit(sleeping, {
           action: 'sleep_start',
@@ -1059,7 +1007,7 @@ export function ImtinanTracker({
       }
 
       if (action === 'sleep-wakeup') {
-        const ev = evaluateHabit(habit, currentNow, current);
+        const ev = evaluateHabit(habit, currentNow);
         if (ev.goalReached) {
           const completed = completeSleepGoal(habit, currentNow);
           replaceHabit(
@@ -1080,9 +1028,9 @@ export function ImtinanTracker({
         }
         setConfirmWarning({
           title: 'تنبيه: النوم أقل من 8 ساعات ⚠️',
-          body: `لم تكملي مدة النوم المطلوبة بعد (متبقي ${formatCountdown(ev.remainingMs)}). الاستيقاظ قبل إتمام 8 ساعات سيُفعّل عقوبة عشوائية!`,
+          body: `لم تكملي مدة النوم المطلوبة بعد (متبقي ${formatCountdown(ev.remainingMs)}). هل أنتِ متأكدة من إنهاء النوم الآن؟`,
           stayLabel: 'العودة للنوم 🌙',
-          proceedLabel: 'استيقظتُ مبكراً وتقبّل العقوبة',
+          proceedLabel: 'تأكيد الاستيقاظ الآن',
           onConfirm: () => {
             const failed = failSleepEarly(habit);
             replaceHabit(failed, {
@@ -1091,7 +1039,7 @@ export function ImtinanTracker({
               habitName: habit.name,
               message: 'الاستيقاظ قبل إتمام الحد الأدنى للنوم (8 ساعات) ⚠️'
             });
-            enqueuePunishment(failed, 'الاستيقاظ قبل إتمام الحد الأدنى للنوم (8 ساعات)!');
+            showToast('تم تسجيل الاستيقاظ المبكر — نتمنى لكِ يوماً لطيفاً ☀️');
           }
         });
         return;
@@ -1118,7 +1066,9 @@ export function ImtinanTracker({
       }
 
       if (action === 'reset') {
-        if (habit.type === 'water') clearWaterWarningFlag();
+        if (habit.type === 'water' || habit.type === 'coffee' || habit.type === 'sleep') {
+          clearPreExpiryReminderFlag(habit.type);
+        }
         const fresh = resetHabitCycle(habit, currentNow);
         replaceHabit(fresh, {
           action: 'habit_reset',
@@ -1158,9 +1108,8 @@ export function ImtinanTracker({
       }
     },
     [
-      clearWaterWarningFlag,
+      clearPreExpiryReminderFlag,
       commitState,
-      enqueuePunishment,
       launchConfetti,
       memberName,
       notifyLeaderHabitCompleted,
@@ -1185,8 +1134,10 @@ export function ImtinanTracker({
       updates.durationHours = hours;
       updates.durationMinutes = minutes;
       updates.dailyGoal = Math.max(1, Math.min(20, Number(editWaterGoal) || 8));
+      clearPreExpiryReminderFlag('water');
     } else if (editingHabit.type === 'coffee') {
       updates.targetTime = editTargetTime || '18:00';
+      clearPreExpiryReminderFlag('coffee');
     } else if (editingHabit.type === 'study') {
       updates.durationHours = hours;
       updates.durationMinutes = minutes;
@@ -1194,6 +1145,7 @@ export function ImtinanTracker({
       updates.targetTime = editTargetTime || '01:30';
       updates.minSleepHours = Math.max(1, Math.min(16, Number(editSleepHours) || 8));
       updates.minSleepMinutes = Math.max(0, Math.min(59, Number(editSleepMinutes) || 0));
+      clearPreExpiryReminderFlag('sleep');
     } else {
       updates.mode = editMode;
       updates.durationHours = hours;
@@ -1280,7 +1232,7 @@ export function ImtinanTracker({
   const warningHabits = useMemo(
     () =>
       state.habits.filter((h) => {
-        const ev = evaluateHabit(h, now, state);
+        const ev = evaluateHabit(h, now);
         return ev.phase === 'warning' && !dismissedBannerIds.includes(h.id);
       }),
     [state, now, dismissedBannerIds]
@@ -1299,6 +1251,23 @@ export function ImtinanTracker({
       : stats.completed > 0
         ? 'استمري يا جميلة، اقتربتِ من إتمام يومكِ 🌸'
         : 'خطوة جميلة تصنع يومكِ ✨';
+
+  const getWarningBannerText = () => {
+    if (warningHabits.length === 1) {
+      const h = warningHabits[0];
+      if (h.type === 'water') {
+        return '💧 تذكير بشرب الماء: باقي 10 دقائق على انتهاء وقت كوب الماء الحالي!';
+      }
+      if (h.type === 'coffee') {
+        return '☕ اقتراب وقت انتهاء القهوة: باقي 10 دقائق على انتهاء وقت شرب القهوة!';
+      }
+      if (h.type === 'sleep') {
+        return '🌙 اقتراب موعد النوم: باقي 10 دقائق على موعد النوم!';
+      }
+      return `تنبيه من امتنان: اقترب وقت ${h.name} من الانتهاء!`;
+    }
+    return `تنبيه من امتنان: اقترب وقت ${warningHabits.map((w) => w.name).join(' و ')} من الانتهاء!`;
+  };
 
   return (
     <>
@@ -1422,7 +1391,7 @@ export function ImtinanTracker({
             </div>
           </div>
 
-          {/* Firestore Sync Error Banner (shows real error code + message) */}
+          {/* Firestore Sync Error Banner */}
           {syncError && (
             <div className="sync-error-banner" role="alert">
               <div className="sync-error-details">
@@ -1444,7 +1413,7 @@ export function ImtinanTracker({
             </div>
           )}
 
-          {/* iOS Safari Browser Hint (when NOT opened from Home Screen) */}
+          {/* iOS Safari Browser Hint */}
           {isIosBrowserHint && (
             <div className="ios-pwa-hint" role="note">
               <span aria-hidden="true">📲</span>
@@ -1454,12 +1423,12 @@ export function ImtinanTracker({
             </div>
           )}
 
-          {/* Standalone PWA Prominent Push Activation Banner (iOS / Android Home Screen) */}
+          {/* Standalone PWA Prominent Push Activation Banner */}
           {isStandalone && !pushSubscribed && notifPermission !== 'unsupported' && (
             <div className="pwa-push-banner" role="region" aria-label="تفعيل الإشعارات الفورية">
               <div className="pwa-push-text">
                 <strong>🔔 فعّلي الإشعارات الفورية على جهازكِ</strong>
-                <span>ليصلك تذكير الماء والقهوة والمذاكرة والنوم حتى والتطبيق مغلق ✨</span>
+                <span>ليصلك تذكير الماء والقهوة والنوم قبل انتهاء الوقت بـ 10 دقائق ✨</span>
               </div>
               <button
                 type="button"
@@ -1528,11 +1497,8 @@ export function ImtinanTracker({
                 className="pill-btn pill-btn-outline"
                 onClick={() => setIsDrawerOpen(true)}
               >
-                <span aria-hidden="true">🎡</span>
-                <span>العقوبات والإعدادات</span>
-                {state.activePunishments.length > 0 && (
-                  <span className="count-badge">{state.activePunishments.length}</span>
-                )}
+                <span aria-hidden="true">⚙️</span>
+                <span>الإعدادات</span>
               </button>
 
               <button
@@ -1574,22 +1540,14 @@ export function ImtinanTracker({
           </section>
         </header>
 
-        {/* Urgent Warning Banner */}
+        {/* Urgent Warning Banner (10 minutes before Water / Coffee / Sleep) */}
         {warningHabits.length > 0 && (
           <div className="warning-banner" role="alert" aria-live="polite">
             <div className="warning-banner-content">
               <span className="warning-banner-icon" aria-hidden="true">
                 ⏰
               </span>
-              <div className="warning-banner-text">
-                {warningHabits.length === 1
-                  ? warningHabits[0].type === 'sleep'
-                    ? `تنبيه من امتنان: اقترب موعد النوم ${formatTimeString(warningHabits[0].targetTime || '01:30')}!`
-                    : warningHabits[0].type === 'water'
-                      ? '💧 تذكير بشرب الماء: باقي 10 دقائق على انتهاء وقت كوب الماء الحالي!'
-                      : `تنبيه من امتنان: اقترب وقت ${warningHabits[0].name} من الانتهاء!`
-                  : `تنبيه من امتنان: اقترب وقت ${warningHabits.map((w) => w.name).join(' و ')} من الانتهاء!`}
-              </div>
+              <div className="warning-banner-text">{getWarningBannerText()}</div>
             </div>
             <button
               type="button"
@@ -1605,7 +1563,7 @@ export function ImtinanTracker({
           </div>
         )}
 
-        {/* Leader Notes Strip (if Leader left notes for this member) */}
+        {/* Leader Notes Strip */}
         {state.leaderNotes && state.leaderNotes.length > 0 && (
           <section className="leader-notes-strip" aria-label="ملاحظات الليدر">
             <div className="leader-notes-head">
@@ -1623,32 +1581,11 @@ export function ImtinanTracker({
           </section>
         )}
 
-        {/* Active Punishments Strip */}
-        {state.activePunishments.length > 0 && (
-          <div className="punishments-strip">
-            <div className="strip-left">
-              <span aria-hidden="true">🎀</span>
-              <span>
-                {state.activePunishments.length === 1
-                  ? `لديكِ عقوبة نشطة واحدة: ${state.activePunishments[0].text}`
-                  : `لديكِ ${state.activePunishments.length} عقوبات نشطة بانتظار التنفيذ`}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="strip-action-btn"
-              onClick={() => setIsDrawerOpen(true)}
-            >
-              عرض العقوبات
-            </button>
-          </div>
-        )}
-
         {/* Core & Custom Habit Cards Grid */}
         <main>
           <section className="habits-grid" aria-label="أقسام العادات اليومية">
             {state.habits.map((habit) => {
-              const ev = evaluateHabit(habit, now, state);
+              const ev = evaluateHabit(habit, now);
               return (
                 <HabitCard
                   key={habit.id}
@@ -2010,7 +1947,7 @@ export function ImtinanTracker({
         </div>
       )}
 
-      {/* Strict Warning Confirmation Modal */}
+      {/* Confirmation Modal (Early Study Stop / Early Sleep Wakeup) */}
       {confirmWarning && (
         <div
           className="modal-backdrop"
@@ -2059,61 +1996,7 @@ export function ImtinanTracker({
         </div>
       )}
 
-      {/* Punishment Roulette Modal */}
-      {activePunishmentJob && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
-          <div className="modal-card punishment-modal-card">
-            <div className="punishment-header-glow">
-              <span className="punishment-alert-badge">⏰ انتهى الوقت!</span>
-              <h2 className="punishment-title">عجلة العقوبة العشوائية</h2>
-              <p className="punishment-subtitle">{activePunishmentJob.reasonText}</p>
-            </div>
-
-            <div className="roulette-stage">
-              <div className="roulette-pointer" aria-hidden="true">
-                ▼
-              </div>
-              <div
-                className={`roulette-reel ${rouletteSpinning ? 'spinning' : rouletteResult ? 'revealed' : ''}`}
-              >
-                <div className="roulette-card-text">{rouletteText}</div>
-              </div>
-            </div>
-
-            {rouletteResult && (
-              <div className="punishment-result">
-                <span className="result-label">العقوبة المختارة لكِ:</span>
-                <p className="result-text">{rouletteResult}</p>
-              </div>
-            )}
-
-            <div className="punishment-actions">
-              {activePunishmentJob.isPreview && !rouletteSpinning && (
-                <button
-                  type="button"
-                  className="btn btn-soft"
-                  onClick={() => {
-                    punishmentQueueRef.current.unshift(activePunishmentJob);
-                    startNextPunishmentModal();
-                  }}
-                >
-                  تدوير مرة أخرى 🎡
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={rouletteSpinning}
-                onClick={startNextPunishmentModal}
-              >
-                {activePunishmentJob.isPreview ? 'إغلاق التجربة' : 'حسناً، تقبّلت العقوبة 💪'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Settings & Punishments Slide-Over Drawer */}
+      {/* Settings Slide-Over Drawer (Settings Only — Punishments Removed) */}
       {isDrawerOpen && (
         <>
           <div
@@ -2123,7 +2006,7 @@ export function ImtinanTracker({
           />
           <aside className="settings-drawer" role="dialog" aria-modal="true">
             <div className="drawer-header">
-              <h2 className="drawer-title">العقوبات والإعدادات 🎀</h2>
+              <h2 className="drawer-title">الإعدادات ⚙️</h2>
               <button
                 type="button"
                 className="modal-close-btn"
@@ -2159,178 +2042,11 @@ export function ImtinanTracker({
               )}
 
               <section className="drawer-section">
-                <div className="drawer-section-head">
-                  <h3>العقوبات النشطة</h3>
-                  <span className="mini-pill">{state.activePunishments.length}</span>
-                </div>
-                <div className="punishments-list">
-                  {state.activePunishments.length === 0 ? (
-                    <p className="drawer-hint">لا توجد عقوبات نشطة حالياً — ممتازة! 🌸</p>
-                  ) : (
-                    state.activePunishments.map((item) => (
-                      <div key={item.id} className="punishment-item-row">
-                        <div className="punishment-item-meta">
-                          <span>{item.text}</span>
-                          <span className="punishment-item-source">السبب: {item.habitName}</span>
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btn-soft btn-sm"
-                          onClick={() => {
-                            const updated = clearActivePunishment(state, item.id);
-                            commitState(updated, {
-                              action: 'punishment_cleared',
-                              habitId: item.habitId,
-                              habitName: item.habitName,
-                              punishmentText: item.text,
-                              message: `أكملت العقوبة: ${item.text} ✓`
-                            });
-                            notifyLeader(
-                              '🎉 تنفيذ عقوبة',
-                              `${memberName} نفّذ العقوبة: ${item.text}`
-                            );
-                            showToast('تم إكمال العقوبة وإزالتها من القائمة ✨');
-                          }}
-                        >
-                          تم التنفيذ ✓
-                        </button>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
-
-              <section className="drawer-section">
-                <div className="drawer-section-head">
-                  <h3>قائمة العقوبات العشوائية</h3>
-                  <button
-                    type="button"
-                    className="text-link-btn"
-                    onClick={() => {
-                      commitState({ ...state, punishments: DEFAULT_PUNISHMENTS.slice() });
-                      showToast('تمت استعادة قائمة العقوبات الافتراضية ✨');
-                    }}
-                  >
-                    استعادة الافتراضي
-                  </button>
-                </div>
-                <p className="drawer-hint">
-                  يمكنكِ تعديل أو إضافة عقوبات لطيفة تظهر عند انتهاء أي مؤقت.
-                </p>
-
-                <form
-                  className="add-punishment-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const trimmed = newPunishmentText.trim();
-                    if (!trimmed) return;
-                    commitState({
-                      ...state,
-                      punishments: [...state.punishments, trimmed]
-                    });
-                    setNewPunishmentText('');
-                    showToast('تمت إضافة العقوبة إلى القائمة 🎀');
-                  }}
-                >
-                  <input
-                    type="text"
-                    className="form-input"
-                    placeholder="أضيفي عقوبة جديدة..."
-                    maxLength={100}
-                    value={newPunishmentText}
-                    onChange={(e) => setNewPunishmentText(e.target.value)}
-                    required
-                  />
-                  <button type="submit" className="btn btn-primary btn-sm">
-                    إضافة
-                  </button>
-                </form>
-
-                <ul className="punishments-config-list">
-                  {state.punishments.map((text, idx) => (
-                    <li key={`${text}_${idx}`} className="punishment-item-row">
-                      {editingPunishmentIdx === idx ? (
-                        <>
-                          <input
-                            type="text"
-                            className="form-input"
-                            maxLength={100}
-                            value={editingPunishmentVal}
-                            onChange={(e) => setEditingPunishmentVal(e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={() => {
-                              const val = editingPunishmentVal.trim();
-                              if (val) {
-                                const copy = state.punishments.slice();
-                                copy[idx] = val;
-                                commitState({ ...state, punishments: copy });
-                              }
-                              setEditingPunishmentIdx(null);
-                            }}
-                          >
-                            حفظ
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <span style={{ flex: 1 }}>{text}</span>
-                          <div className="punishment-row-actions">
-                            <button
-                              type="button"
-                              className="card-tool-btn"
-                              title="تعديل العقوبة"
-                              onClick={() => {
-                                setEditingPunishmentIdx(idx);
-                                setEditingPunishmentVal(text);
-                              }}
-                            >
-                              ✎
-                            </button>
-                            <button
-                              type="button"
-                              className="card-tool-btn delete-btn"
-                              title="حذف العقوبة"
-                              onClick={() => {
-                                if (state.punishments.length <= 1) {
-                                  showToast('يجب أن تحتوي القائمة على عقوبة واحدة على الأقل');
-                                  return;
-                                }
-                                commitState({
-                                  ...state,
-                                  punishments: state.punishments.filter((_, i) => i !== idx)
-                                });
-                              }}
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-
-                <button
-                  type="button"
-                  className="btn btn-soft btn-full"
-                  onClick={() => {
-                    setIsDrawerOpen(false);
-                    openPreviewPunishment();
-                  }}
-                >
-                  🎡 تجربة عجلة العقوبات الآن
-                </button>
-              </section>
-
-              <section className="drawer-section">
                 <h3>التنبيهات وإدارة اليوم</h3>
                 <div className="setting-row">
                   <div>
                     <strong>صوت التنبيه اللطيف</strong>
-                    <p className="drawer-hint">نغمة هادئة عند اقتراب انتهاء الوقت</p>
+                    <p className="drawer-hint">نغمة هادئة قبل انتهاء الوقت بـ 10 دقائق</p>
                   </div>
                   <button
                     type="button"
@@ -2358,6 +2074,7 @@ export function ImtinanTracker({
                         return fresh;
                       });
                       setDismissedBannerIds([]);
+                      clearPreExpiryReminderFlag('ALL');
                       commitState(
                         {
                           ...state,
@@ -2450,7 +2167,6 @@ function HabitCard({
   if (evalState.phase === 'warning') cardClasses.push('is-warning');
   if (evalState.phase === 'completed') cardClasses.push('is-completed');
   if (evalState.phase === 'expired') cardClasses.push('is-expired');
-  if (evalState.phase === 'banned') cardClasses.push('is-banned');
   if (evalState.phase === 'sleeping') cardClasses.push('is-sleeping');
   if (evalState.phase === 'idle') cardClasses.push('is-idle');
 
@@ -2470,7 +2186,7 @@ function HabitCard({
     if (cups >= goal) cardClasses.push('is-completed');
     statusLabel =
       evalState.phase === 'warning'
-        ? 'اقترب موعد شرب الماء!'
+        ? 'باقي 10 دقائق على شرب الماء!'
         : cups >= goal
           ? 'أتممتِ هدف اليوم واستمري ✨'
           : 'دورة كل ساعة جارية 💧';
@@ -2492,22 +2208,7 @@ function HabitCard({
     );
   } else if (habit.type === 'coffee') {
     counterBadge = `☕ ${habit.cupsToday || 0} / 1 كوب اليوم`;
-    if (evalState.phase === 'banned') {
-      statusLabel = 'ممنوعة بعقوبة 3 أيام 🚫';
-      statusClass += ' expired-pill';
-      displayText = formatBanRemaining(evalState.remainingMs);
-      metaText = 'عقوبة نشطة: عدم شرب القهوة لمدة 3 أيام';
-      miniPct = 0;
-      actions = (
-        <button
-          type="button"
-          className="done-btn is-locked"
-          onClick={() => onAction('coffee-banned', habit)}
-        >
-          🚫 ممنوع شرب القهوة
-        </button>
-      );
-    } else if (evalState.phase === 'completed') {
+    if (evalState.phase === 'completed') {
       statusLabel = 'تم أخذ جرعة القهوة اليومية ☕';
       statusClass += ' done-pill';
       displayText = '1 / 1 مكتمل ✨';
@@ -2523,7 +2224,7 @@ function HabitCard({
         </button>
       );
     } else if (evalState.phase === 'expired') {
-      statusLabel = 'انتهى موعد القهوة اليومي ⏰';
+      statusLabel = 'متأخر — انتهى موعد القهوة ⏰';
       statusClass += ' expired-pill';
       metaText = `فات الموعد المحدد (${formatTimeString(habit.targetTime || '18:00')})`;
       actions = (
@@ -2538,7 +2239,7 @@ function HabitCard({
       );
     } else {
       statusLabel =
-        evalState.phase === 'warning' ? 'اقترب انتهاء وقت القهوة!' : 'متاح كوب واحد اليوم ☕';
+        evalState.phase === 'warning' ? 'باقي 10 دقائق على انتهاء القهوة!' : 'متاح كوب واحد اليوم ☕';
       metaText = `آخر موعد اليوم: ${formatTimeString(habit.targetTime || '18:00')}`;
       actions = (
         <>
@@ -2578,9 +2279,9 @@ function HabitCard({
         </>
       );
     } else if (evalState.phase === 'expired') {
-      statusLabel = 'تم إيقاف الجلسة مبكراً ⚠️';
+      statusLabel = 'متوقفة مبكراً ⏰';
       statusClass += ' expired-pill';
-      metaText = 'تم تفعيل عقوبة الإيقاف المبكر';
+      metaText = 'تم إيقاف الجلسة قبل اكتمالها';
       actions = (
         <>
           <button type="button" className="done-btn is-locked" disabled>
@@ -2638,10 +2339,10 @@ function HabitCard({
         </>
       );
     } else if (evalState.phase === 'expired') {
-      counterBadge = '🌙 فات هدف النوم';
-      statusLabel = 'لم يكتمل هدف النوم ⏰';
+      counterBadge = '🌙 متأخر عن هدف النوم';
+      statusLabel = 'متأخر — لم يكتمل هدف النوم ⏰';
       statusClass += ' expired-pill';
-      metaText = 'تم تسجيل عقوبة بسبب التأخر أو الاستيقاظ المبكر';
+      metaText = 'تجاوزتِ موعد النوم أو استيقظتِ قبل إتمام 8 ساعات';
       actions = (
         <>
           <button type="button" className="done-btn is-locked" disabled>
@@ -2672,7 +2373,7 @@ function HabitCard({
       counterBadge = `🌙 المرحلة ١: قبل النوم (${formatTimeString(habit.targetTime || '01:30')})`;
       statusLabel =
         evalState.phase === 'warning'
-          ? `اقترب موعد النوم ${formatTimeString(habit.targetTime || '01:30')}!`
+          ? 'باقي 10 دقائق على موعد النوم!'
           : 'العد التنازلي لموعد النوم 🌙';
       metaText = `الموعد: ${formatTimeString(habit.targetTime || '01:30')} • الحد الأدنى للنوم: ${minSleepLabel}`;
       actions = (
@@ -2695,7 +2396,7 @@ function HabitCard({
       metaText = `أُنجزت الساعة ${formatClockTime(habit.completedAt || now)}`;
       miniPct = 100;
     } else if (evalState.phase === 'expired') {
-      statusLabel = 'انتهى الوقت ⏰';
+      statusLabel = 'متأخر — انتهى الوقت ⏰';
       statusClass += ' expired-pill';
       metaText = 'انتهى الوقت المحدد للمهمة';
     } else {

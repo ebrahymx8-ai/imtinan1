@@ -32,7 +32,6 @@ import {
 import { HabitIcon } from '@/lib/icons';
 import {
   leaderAddMemberNote,
-  leaderClearMemberPunishment,
   subscribeAllMembers,
   subscribeMemberLogs,
   type UserProfileDoc
@@ -46,7 +45,7 @@ import {
   type MemberAccessDoc
 } from '@/lib/member-access';
 
-type FilterMode = 'all' | 'alerts' | 'punishments' | 'completed';
+type FilterMode = 'all' | 'alerts' | 'completed';
 
 interface ToastItem {
   id: string;
@@ -268,9 +267,7 @@ export function LeaderDashboard({
         summary?.habits && summary.habits.length > 0
           ? summary.habits
           : CORE_HABIT_TEMPLATES.map((tpl) => createHabit(tpl, member.createdAtMs || now));
-      const coffeeBanUntil = summary?.coffeeBanUntil ?? null;
       const progress = getDailyProgress(habits);
-      const activePunishments = summary?.activePunishments || [];
       const leaderNotes = summary?.leaderNotes || [];
       const points =
         typeof summary?.points === 'number'
@@ -283,9 +280,9 @@ export function LeaderDashboard({
       let warningCount = 0;
 
       const evaluatedHabits = habits.map((habit) => {
-        const ev = evaluateHabit(habit, now, { coffeeBanUntil });
+        const ev = evaluateHabit(habit, now);
         const completed = isHabitCompletedForDay(habit);
-        const isRedAlert = !completed && (ev.phase === 'expired' || ev.phase === 'banned');
+        const isRedAlert = !completed && ev.phase === 'expired';
         if (isRedAlert) expiredCount += 1;
         if (!completed && ev.phase === 'warning') warningCount += 1;
         return { habit, ev, completed, isRedAlert };
@@ -310,7 +307,6 @@ export function LeaderDashboard({
         completedHabitNames,
         progress,
         points,
-        activePunishments,
         leaderNotes,
         expiredCount,
         warningCount,
@@ -331,11 +327,7 @@ export function LeaderDashboard({
           );
     const totalPoints = enrichedMembers.reduce((sum, item) => sum + item.points, 0);
     const totalRedAlerts = enrichedMembers.reduce((sum, item) => sum + item.expiredCount, 0);
-    const totalActivePunishments = enrichedMembers.reduce(
-      (sum, item) => sum + item.activePunishments.length,
-      0
-    );
-    return { totalMembers, avgPct, totalPoints, totalRedAlerts, totalActivePunishments };
+    return { totalMembers, avgPct, totalPoints, totalRedAlerts };
   }, [enrichedMembers]);
 
   const pendingRequests = useMemo(
@@ -416,28 +408,10 @@ export function LeaderDashboard({
         if (!matchName && !matchUid) return false;
       }
       if (filter === 'alerts') return item.expiredCount > 0 || item.warningCount > 0;
-      if (filter === 'punishments') return item.activePunishments.length > 0;
       if (filter === 'completed') return item.progress.percentage === 100;
       return true;
     });
   }, [enrichedMembers, search, filter]);
-
-  const handleClearPunishment = async (memberUid: string, punishmentId: string | 'ALL') => {
-    const busyKey = `${memberUid}_${punishmentId}`;
-    setBusyMap((prev) => ({ ...prev, [busyKey]: true }));
-    try {
-      await leaderClearMemberPunishment(memberUid, punishmentId, 'الليدر');
-      pushToast(
-        punishmentId === 'ALL'
-          ? 'تم تصفير جميع عقوبات المشترك بنجاح ✨'
-          : 'تمت إزالة العقوبة من سجل المشترك ✓'
-      );
-    } catch {
-      pushToast('تعذّر تحديث العقوبة، يرجى التحقق من قواعد Firestore.');
-    } finally {
-      setBusyMap((prev) => ({ ...prev, [busyKey]: false }));
-    }
-  };
 
   const handleAddNote = async (e: React.FormEvent, memberUid: string) => {
     e.preventDefault();
@@ -676,7 +650,7 @@ export function LeaderDashboard({
                 <span className="sparkle-pill">متابعة لحظية 👑</span>
               </div>
               <p className="today-date">
-                جدول وبطاقات جميع المشتركين في Firestore: العادات المكتملة اليوم، النقاط، العقوبات، وآخر تحديث
+                جدول وبطاقات جميع المشتركين في Firestore: العادات المكتملة اليوم، النقاط، التنبيهات، وآخر تحديث
               </p>
             </div>
           </div>
@@ -814,10 +788,6 @@ export function LeaderDashboard({
           <span className="kpi-label">مهام منتهية / متأخرة</span>
           <span className="kpi-value">{kpis.totalRedAlerts}</span>
         </div>
-        <div className={`kpi-card ${kpis.totalActivePunishments > 0 ? 'kpi-alert' : ''}`}>
-          <span className="kpi-label">عقوبات نشطة حالياً</span>
-          <span className="kpi-value">{kpis.totalActivePunishments}</span>
-        </div>
       </section>
 
       {/* Leader Push Notification Broadcast Form */}
@@ -909,8 +879,7 @@ export function LeaderDashboard({
           {(
             [
               { key: 'all', label: `الكل (${enrichedMembers.length})` },
-              { key: 'alerts', label: 'تنبيهات حمراء ⚠️' },
-              { key: 'punishments', label: 'لديهم عقوبات 🎀' },
+              { key: 'alerts', label: 'متأخرة ⚠️' },
               { key: 'completed', label: 'مكتملون 100% 🎉' }
             ] as Array<{ key: FilterMode; label: string }>
           ).map((f) => (
@@ -995,13 +964,6 @@ export function LeaderDashboard({
                         ) : (
                           <span className="table-clean-tag">✓ لا يوجد تأخير</span>
                         )}
-                        {item.activePunishments.length > 0 ? (
-                          <span className="table-alert-tag">
-                            🎀 {item.activePunishments.length} عقوبة نشطة
-                          </span>
-                        ) : (
-                          <span className="table-clean-tag">لا توجد عقوبات</span>
-                        )}
                       </div>
                     </div>
 
@@ -1048,7 +1010,6 @@ export function LeaderDashboard({
                       <th>الاسم والمعرّف</th>
                       <th>العادات المكتملة اليوم</th>
                       <th>النقاط</th>
-                      <th>العقوبات</th>
                       <th>آخر تحديث</th>
                       <th>إجراءات</th>
                     </tr>
@@ -1096,15 +1057,6 @@ export function LeaderDashboard({
                         </td>
                         <td>
                           <span className="points-pill">⭐ {item.points}</span>
-                        </td>
-                        <td>
-                          {item.activePunishments.length > 0 ? (
-                            <span className="table-alert-tag">
-                              🎀 {item.activePunishments.length} نشطة
-                            </span>
-                          ) : (
-                            <span className="table-clean-tag">لا يوجد ✓</span>
-                          )}
                         </td>
                         <td>
                           <div className="table-time-cell">
@@ -1163,7 +1115,6 @@ export function LeaderDashboard({
                   habits,
                   progress,
                   points,
-                  activePunishments,
                   leaderNotes,
                   expiredCount,
                   lastActivityText,
@@ -1270,14 +1221,11 @@ export function LeaderDashboard({
                             ? `${cups}/${goal} أكواب • انتهت الساعة!`
                             : `${cups}/${goal} أكواب • متبقي ${formatCountdown(ev.remainingMs)}`;
                         } else if (habit.type === 'coffee') {
-                          detail =
-                            ev.phase === 'banned'
-                              ? 'ممنوعة بعقوبة 3 أيام 🚫'
-                              : completed
-                                ? '1/1 تم أخذ كوب اليوم ☕'
-                                : isRedAlert
-                                  ? 'انتهى موعد القهوة دون تسجيل!'
-                                  : `متبقي ${formatCountdown(ev.remainingMs)}`;
+                          detail = completed
+                            ? '1/1 تم أخذ كوب اليوم ☕'
+                            : isRedAlert
+                              ? 'متأخر — انتهى موعد القهوة!'
+                              : `متبقي ${formatCountdown(ev.remainingMs)}`;
                         } else if (habit.type === 'study') {
                           detail = completed
                             ? `مكتمل (${habit.sessionsToday || 1} جلسة) 🎉`
@@ -1327,47 +1275,6 @@ export function LeaderDashboard({
                       <span className="member-activity-time">
                         {formatRelativeTimeAr(lastActivityAt, now)}
                       </span>
-                    </div>
-
-                    <div
-                      className={`member-punishments-box ${activePunishments.length > 0 ? 'has-punishments' : ''}`}
-                    >
-                      <div className="member-box-head">
-                        <span>🎀 سجل العقوبات النشطة ({activePunishments.length})</span>
-                        {activePunishments.length > 0 && (
-                          <button
-                            type="button"
-                            className="text-link-btn"
-                            disabled={Boolean(busyMap[`${member.uid}_ALL`])}
-                            onClick={() => handleClearPunishment(member.uid, 'ALL')}
-                          >
-                            تصفير الكل
-                          </button>
-                        )}
-                      </div>
-
-                      {activePunishments.length === 0 ? (
-                        <p className="drawer-hint">لا توجد عقوبات نشطة على هذا المشترك ✨</p>
-                      ) : (
-                        activePunishments.map((pun) => (
-                          <div key={pun.id} className="member-punishment-item">
-                            <div className="min-w-0 break-words" style={{ flex: 1 }}>
-                              <div>{pun.text}</div>
-                              <div className="punishment-item-source">
-                                السبب: {pun.habitName} • {formatClockTime(pun.createdAt)}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              className="btn btn-soft btn-sm"
-                              disabled={Boolean(busyMap[`${member.uid}_${pun.id}`])}
-                              onClick={() => handleClearPunishment(member.uid, pun.id)}
-                            >
-                              إزالة ✓
-                            </button>
-                          </div>
-                        ))
-                      )}
                     </div>
 
                     <div className="member-punishments-box">
@@ -1489,13 +1396,12 @@ export function LeaderDashboard({
               ) : (
                 <div className="logs-modal-list">
                   {memberLogs.map((entry) => {
-                    const isPunish =
-                      entry.action.includes('punishment') ||
+                    const isAlert =
                       entry.action.includes('expired') ||
                       entry.action.includes('abort') ||
                       entry.action.includes('fail');
                     return (
-                      <div key={entry.id} className={`log-row ${isPunish ? 'is-punish' : ''}`}>
+                      <div key={entry.id} className={`log-row ${isAlert ? 'is-punish' : ''}`}>
                         <div className="log-message">{entry.message}</div>
                         <div className="log-time">{formatClockTime(entry.createdAtMs)}</div>
                       </div>

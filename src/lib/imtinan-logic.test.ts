@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as L from './imtinan-logic.ts';
 
-test('createInitialState creates 4 specialized core habits and 3 default punishments', () => {
+test('createInitialState creates 4 specialized core habits without punishments', () => {
   const now = new Date(2026, 11, 13, 14, 0, 0).getTime();
   const state = L.createInitialState(now);
 
@@ -14,7 +14,6 @@ test('createInitialState creates 4 specialized core habits and 3 default punishm
   assert.equal(state.habits.find((h) => h.type === 'study')?.status, 'idle');
   assert.equal(state.habits.find((h) => h.type === 'sleep')?.targetTime, '01:30');
   assert.equal(state.habits.find((h) => h.type === 'sleep')?.minSleepHours, 8);
-  assert.equal(state.punishments.length, 3);
 });
 
 test('Water: hourly cycle increments cupsToday, warns in last 10m, and restarts on expiry', () => {
@@ -40,31 +39,23 @@ test('Water: hourly cycle increments cupsToday, warns in last 10m, and restarts 
   assert.equal(water.targetTimestamp, expiredAt + 60 * 60 * 1000);
 });
 
-test('Coffee: 1 cup/day limit and 3-day coffee ban punishment', () => {
+test('Coffee: 1 cup/day limit and warns 10m before deadline', () => {
   const now = new Date(2026, 11, 13, 14, 0, 0).getTime();
-  let state = L.createInitialState(now);
+  const state = L.createInitialState(now);
   const coffee = state.habits.find((h) => h.type === 'coffee')!;
 
-  const first = L.logDailyCoffee(state, coffee, now + 1000);
+  // 10m before 18:00 -> warning
+  const at1750 = new Date(2026, 11, 13, 17, 50, 0).getTime();
+  assert.equal(L.evaluateHabit(coffee, at1750).phase, 'warning');
+
+  const first = L.logDailyCoffee(coffee, now + 1000);
   assert.equal(first.ok, true);
   assert.equal(first.habit.cupsToday, 1);
   assert.equal(first.habit.status, 'completed');
 
-  const second = L.logDailyCoffee(state, first.habit, now + 5000);
+  const second = L.logDailyCoffee(first.habit, now + 5000);
   assert.equal(second.ok, false);
   if (!second.ok) assert.equal(second.reason, 'limit_reached');
-
-  const coffeeTpl = L.CORE_HABIT_TEMPLATES.find((t) => t.id === 'coffee')!;
-  const freshCoffee = L.createHabit(coffeeTpl, now);
-  state = L.applyPunishmentRecord(state, 'الماء', 'water', 'عدم شرب القهوة لمدة 3 أيام ☕🚫', now);
-  assert.equal(L.isCoffeeBanned(state, now + 1000), true);
-  assert.equal(L.evaluateHabit(freshCoffee, now + 1000, state).phase, 'banned');
-  const bannedAttempt = L.logDailyCoffee(state, freshCoffee, now + 1000);
-  assert.equal(bannedAttempt.ok, false);
-  if (!bannedAttempt.ok) assert.equal(bannedAttempt.reason, 'banned');
-
-  state = L.clearActivePunishment(state, state.activePunishments[0].id);
-  assert.equal(L.isCoffeeBanned(state, now + 1000), false);
 });
 
 test('Study: starts idle, strictly locks Done until final minute, supports completion', () => {
@@ -90,18 +81,17 @@ test('Study: starts idle, strictly locks Done until final minute, supports compl
   assert.equal(study.sessionsToday, 1);
 });
 
-test('Sleep: Stage A warns 15m before 1:30 AM, Stage B tracks 8-hour minimum sleep', () => {
+test('Sleep: Stage A warns 10m before 1:30 AM, Stage B tracks 8-hour minimum sleep', () => {
   const now = new Date(2026, 11, 13, 23, 0, 0).getTime();
   const tpl = L.CORE_HABIT_TEMPLATES.find((t) => t.id === 'sleep')!;
   let sleep = L.createHabit(tpl, now);
 
-  const at0110 = new Date(2026, 11, 14, 1, 10, 0).getTime();
-  assert.equal(L.evaluateHabit(sleep, at0110).phase, 'active');
-
   const at0115 = new Date(2026, 11, 14, 1, 15, 0).getTime();
-  assert.equal(L.evaluateHabit(sleep, at0115).phase, 'warning');
+  assert.equal(L.evaluateHabit(sleep, at0115).phase, 'active');
 
   const at0120 = new Date(2026, 11, 14, 1, 20, 0).getTime();
+  assert.equal(L.evaluateHabit(sleep, at0120).phase, 'warning');
+
   sleep = L.startSleepDuration(sleep, at0120);
   assert.equal(sleep.stage, 'sleeping');
 

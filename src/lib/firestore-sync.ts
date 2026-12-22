@@ -1,6 +1,7 @@
 import {
   addDoc,
   collection,
+  deleteField,
   doc,
   getDoc,
   limit,
@@ -13,8 +14,6 @@ import {
 } from 'firebase/firestore';
 import { getFirebaseDb } from './firebase';
 import {
-  clearActivePunishment,
-  clearAllActivePunishments,
   createInitialState,
   getDailyProgress,
   getLocalDateKey,
@@ -22,8 +21,7 @@ import {
   type ActivityLogEntry,
   type Habit,
   type ImtinanState,
-  type LeaderNote,
-  type PunishmentRecord
+  type LeaderNote
 } from './imtinan-logic';
 
 export interface LocalMemberIdentity {
@@ -40,8 +38,6 @@ export interface TodaySummarySnapshot {
   totalCount: number;
   points: number;
   habits: Habit[];
-  activePunishments: PunishmentRecord[];
-  coffeeBanUntil: number | null;
   leaderNotes: LeaderNote[];
   lastActivityText: string;
   lastActivityAt: number;
@@ -61,9 +57,6 @@ export interface UserProfileDoc {
 export interface DayDocument {
   dateKey: string;
   habits: Habit[];
-  punishments: string[];
-  activePunishments: PunishmentRecord[];
-  coffeeBanUntil: number | null;
   leaderNotes: LeaderNote[];
   points: number;
   lastActivityText: string;
@@ -135,8 +128,6 @@ export function buildTodaySummary(state: ImtinanState, dateKey: string): TodaySu
     totalCount: progress.total,
     points: state.points || 0,
     habits: state.habits,
-    activePunishments: state.activePunishments || [],
-    coffeeBanUntil: state.coffeeBanUntil ?? null,
     leaderNotes: state.leaderNotes || [],
     lastActivityText: state.lastActivityText || 'متصل في امتنان ✨',
     lastActivityAt: state.lastActivityAt || Date.now()
@@ -210,12 +201,9 @@ export function subscribeTodayDayState(
       const raw = snap.data() as Partial<DayDocument>;
       const normalized = normalizeState(
         {
-          version: 2,
+          version: 3,
           lastActiveDate: raw.dateKey || dateKey,
           habits: raw.habits,
-          punishments: raw.punishments,
-          activePunishments: raw.activePunishments,
-          coffeeBanUntil: raw.coffeeBanUntil ?? null,
           leaderNotes: raw.leaderNotes || [],
           points: typeof raw.points === 'number' ? raw.points : 0,
           lastActivityText: raw.lastActivityText,
@@ -246,12 +234,10 @@ export async function syncDayStateToCloud(
   const progress = getDailyProgress(state.habits);
   const summary = buildTodaySummary(state, dateKey);
 
+  // Clean payload (explicitly strips legacy punishment fields from Firestore while remaining backwards-compatible on read)
   const dayPayload = stripUndefined({
     dateKey,
     habits: state.habits,
-    punishments: state.punishments,
-    activePunishments: state.activePunishments || [],
-    coffeeBanUntil: state.coffeeBanUntil ?? null,
     leaderNotes: state.leaderNotes || [],
     points: state.points || 0,
     lastActivityText: state.lastActivityText || 'تحديث المهام ✨',
@@ -269,6 +255,9 @@ export async function syncDayStateToCloud(
       dayRef,
       {
         ...dayPayload,
+        punishments: deleteField(),
+        activePunishments: deleteField(),
+        coffeeBanUntil: deleteField(),
         updatedAt: serverTimestamp()
       },
       { merge: true }
@@ -371,7 +360,6 @@ export function subscribeMemberLogs(
           habitId: data.habitId ?? null,
           habitName: data.habitName ?? null,
           message: data.message || '',
-          punishmentText: data.punishmentText ?? null,
           createdAtMs: data.createdAtMs || Date.now()
         };
       });
@@ -402,12 +390,9 @@ async function readOrInitMemberTodayState(
       memberName,
       state: normalizeState(
         {
-          version: 2,
+          version: 3,
           lastActiveDate: raw.dateKey || dateKey,
           habits: raw.habits,
-          punishments: raw.punishments,
-          activePunishments: raw.activePunishments,
-          coffeeBanUntil: raw.coffeeBanUntil ?? null,
           leaderNotes: raw.leaderNotes || [],
           points: typeof raw.points === 'number' ? raw.points : userData?.points || 0,
           lastActivityText: raw.lastActivityText,
@@ -424,11 +409,9 @@ async function readOrInitMemberTodayState(
       memberName,
       state: normalizeState(
         {
-          version: 2,
+          version: 3,
           lastActiveDate: dateKey,
           habits: userData.todaySummary.habits,
-          activePunishments: userData.todaySummary.activePunishments || [],
-          coffeeBanUntil: userData.todaySummary.coffeeBanUntil ?? null,
           leaderNotes: userData.todaySummary.leaderNotes || [],
           points: userData.todaySummary.points || userData.points || 0,
           lastActivityText: userData.todaySummary.lastActivityText,
@@ -440,37 +423,6 @@ async function readOrInitMemberTodayState(
   }
 
   return { state: createInitialState(), memberName };
-}
-
-export async function leaderClearMemberPunishment(
-  memberUid: string,
-  punishmentId: string | 'ALL',
-  leaderName: string = 'الليدر'
-): Promise<void> {
-  const now = Date.now();
-  const dateKey = getLocalDateKey(now);
-  const { state: current, memberName } = await readOrInitMemberTodayState(memberUid, dateKey);
-
-  const updated =
-    punishmentId === 'ALL'
-      ? clearAllActivePunishments(current)
-      : clearActivePunishment(current, punishmentId);
-
-  const message =
-    punishmentId === 'ALL'
-      ? `قام الليدر (${leaderName}) بتصفير جميع العقوبات النشطة ✨`
-      : `قام الليدر (${leaderName}) بإزالة عقوبة من السجل ✓`;
-
-  const nextState: ImtinanState = {
-    ...updated,
-    lastActivityText: message,
-    lastActivityAt: now
-  };
-
-  await syncDayStateToCloud(memberUid, memberName, nextState, {
-    action: punishmentId === 'ALL' ? 'leader_reset_punishments' : 'leader_clear_punishment',
-    message
-  });
 }
 
 export async function leaderAddMemberNote(
